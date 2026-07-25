@@ -89,20 +89,35 @@ DELETE /api/v1/tasks/{id}/?scope=series
 
 ```http
 GET  /api/v1/tasks/{id}/attachments/
-POST /api/v1/tasks/{id}/attachments/   multipart: file=<binary>
+POST /api/v1/tasks/{id}/attachments/   multipart: files=<binary> (multiple)
 DELETE /api/v1/tasks/{id}/attachments/{attachment_id}/
 ```
+
+**POST** — bir so‘rovda bir nechta fayl. Field: `files` / `file` / `attachment` (bir xil nomni bir necha marta yuborish mumkin).
 
 **POST response:**
 
 ```json
 {
-  "id": 1,
-  "file_url": "https://admin.ottertime.ru/media/task_attachments/...",
-  "original_name": "doc.pdf",
-  "content_type": "application/pdf",
-  "size": 12345,
-  "created_at": "..."
+  "count": 2,
+  "attachments": [
+    {
+      "id": 1,
+      "file_url": "https://admin.ottertime.ru/media/task_attachments/...",
+      "original_name": "a.pdf",
+      "content_type": "application/pdf",
+      "size": 12345,
+      "created_at": "..."
+    },
+    {
+      "id": 2,
+      "file_url": "https://admin.ottertime.ru/media/task_attachments/...",
+      "original_name": "b.png",
+      "content_type": "image/png",
+      "size": 6789,
+      "created_at": "..."
+    }
+  ]
 }
 ```
 

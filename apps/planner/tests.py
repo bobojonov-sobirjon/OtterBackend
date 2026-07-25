@@ -198,3 +198,27 @@ class PlannerBacklogTests(TestCase):
             UserNotification.objects.filter(user=self.user, task=task).count(),
             1,
         )
+
+    def test_multiple_attachments_upload(self):
+        """POST /attachments/ bir so‘rovda bir nechta fayl qabul qiladi."""
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        from .models import TaskAttachment
+
+        task = Task.objects.create(user=self.user, title="Faylli vazifa")
+        response = self.client.post(
+            f"/api/v1/tasks/{task.id}/attachments/",
+            {
+                "files": [
+                    SimpleUploadedFile("a.txt", b"one", content_type="text/plain"),
+                    SimpleUploadedFile("b.txt", b"two", content_type="text/plain"),
+                ]
+            },
+            format="multipart",
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.data["count"], 2)
+        self.assertEqual(len(response.data["attachments"]), 2)
+        self.assertEqual(TaskAttachment.objects.filter(task=task).count(), 2)
+        names = {item["original_name"] for item in response.data["attachments"]}
+        self.assertEqual(names, {"a.txt", "b.txt"})

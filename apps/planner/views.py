@@ -282,8 +282,13 @@ class TaskViewSet(viewsets.ModelViewSet):
 
     @extend_schema(
         tags=["Задачи / Вложения"],
-        summary="Список вложений задачи",
-        responses={200: TaskAttachmentSerializer(many=True)},
+        summary="Список / загрузка вложений",
+        description=(
+            "GET — список вложений. "
+            "POST multipart: один или несколько файлов в полях `files` / `file` / `attachment` "
+            "(можно повторить одно и то же имя поля)."
+        ),
+        responses={200: TaskAttachmentSerializer(many=True), 201: TaskAttachmentSerializer(many=True)},
     )
     @action(detail=True, methods=["get", "post"], url_path="attachments")
     def attachments(self, request, pk=None):
@@ -295,18 +300,50 @@ class TaskViewSet(viewsets.ModelViewSet):
                 status=200,
             )
 
-        upload = request.FILES.get("file") or request.FILES.get("attachment")
-        if not upload:
-            return Response({"file": ["Файл обязателен (multipart field: file)."]}, status=400)
-        att = TaskAttachment.objects.create(
-            task=task,
-            file=upload,
-            original_name=getattr(upload, "name", "") or "",
-            content_type=getattr(upload, "content_type", "") or "",
-            size=int(getattr(upload, "size", 0) or 0),
-        )
+        uploads = []
+        for field_name in ("files", "file", "attachment"):
+            uploads.extend(request.FILES.getlist(field_name))
+
+        # Deduplicate if client sent the same UploadedFile under several field names.
+        unique_uploads = []
+        seen_ids = set()
+        for upload in uploads:
+            upload_id = id(upload)
+            if upload_id in seen_ids:
+                continue
+            seen_ids.add(upload_id)
+            unique_uploads.append(upload)
+
+        if not unique_uploads:
+            return Response(
+                {
+                    "file": [
+                        "Нужен хотя бы один файл "
+                        "(multipart fields: files / file / attachment)."
+                    ]
+                },
+                status=400,
+            )
+
+        created = []
+        for upload in unique_uploads:
+            created.append(
+                TaskAttachment.objects.create(
+                    task=task,
+                    file=upload,
+                    original_name=getattr(upload, "name", "") or "",
+                    content_type=getattr(upload, "content_type", "") or "",
+                    size=int(getattr(upload, "size", 0) or 0),
+                )
+            )
+
         return Response(
-            TaskAttachmentSerializer(att, context={"request": request}).data,
+            {
+                "count": len(created),
+                "attachments": TaskAttachmentSerializer(
+                    created, many=True, context={"request": request}
+                ).data,
+            },
             status=201,
         )
 

@@ -368,26 +368,62 @@ DELETE /api/v1/tasks/{id}/?scope=series
 GET /api/v1/tasks/{id}/attachments/
 ```
 
-### Upload
+### Upload (multiple)
 
 ```http
 POST /api/v1/tasks/{id}/attachments/
 Content-Type: multipart/form-data
 ```
 
-Form field nomi: **`file`**
+Bir so‘rovda **bir nechta fayl** yuborish mumkin. Field nomlari:
+
+| Field | Izoh |
+|---|---|
+| `files` | tavsiya etiladi (bir necha marta takrorlash) |
+| `file` | single yoki multiple (takrorlash) |
+| `attachment` | alias |
+
+**Flutter misol:**
+
+```dart
+final req = http.MultipartRequest(
+  'POST',
+  Uri.parse('$base/api/v1/tasks/$taskId/attachments/'),
+);
+req.headers['Authorization'] = 'Bearer $token';
+for (final path in filePaths) {
+  req.files.add(await http.MultipartFile.fromPath('files', path));
+}
+final res = await req.send();
+```
+
+**Response (201):**
 
 ```json
 {
-  "id": 5,
-  "file_url": "https://admin.ottertime.ru/media/task_attachments/doc.pdf",
-  "original_name": "doc.pdf",
-  "content_type": "application/pdf",
-  "size": 12345,
-  "created_at": "..."
+  "count": 2,
+  "attachments": [
+    {
+      "id": 5,
+      "file_url": "https://admin.ottertime.ru/media/task_attachments/a.pdf",
+      "original_name": "a.pdf",
+      "content_type": "application/pdf",
+      "size": 12345,
+      "created_at": "..."
+    },
+    {
+      "id": 6,
+      "file_url": "https://admin.ottertime.ru/media/task_attachments/b.png",
+      "original_name": "b.png",
+      "content_type": "image/png",
+      "size": 6789,
+      "created_at": "..."
+    }
+  ]
 }
 ```
 
+Bitta fayl yuborsangiz ham format shu — `count: 1`, `attachments: [...]`.
 ### Delete
 
 ```http
