@@ -196,10 +196,13 @@ class TaskSerializer(serializers.ModelSerializer):
             validated_data["series_id"] = uuid.uuid4()
         instance = super().update(instance, validated_data)
         if is_completed is True and not was_completed:
-            instance, _ = complete_task_with_repeat(instance)
+            instance, next_task = complete_task_with_repeat(instance)
+            # Surfaced by TaskViewSet.update / partial_update into response JSON.
+            instance._spawned_next_task = next_task
         elif is_completed is False and was_completed:
             instance.mark_completed(False)
             instance.save(update_fields=["is_completed", "completed_at", "updated_at"])
+            instance._spawned_next_task = None
         return instance
 
 

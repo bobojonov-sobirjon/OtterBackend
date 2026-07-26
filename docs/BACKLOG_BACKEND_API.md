@@ -54,12 +54,15 @@ Har bir natijada `list_key` bor. UI: chap paneldagi shu guruhni ochib, taskni hi
 POST /api/v1/tasks/{id}/complete/
 ```
 
+**Spawn-on-complete:** `repeat_unit != none` bo‘lsa — bitta keyingi occurrence yaratiladi (kelajakdagi kunlar oldindan emas).
+
 Javob — task maydonlari + `next_task` (yoki `null`):
 
 ```json
 {
   "id": 10,
   "is_completed": true,
+  "series_id": "...",
   "next_task": {
     "id": 11,
     "due_at": "2026-07-22T10:00:00+03:00",
@@ -69,8 +72,10 @@ Javob — task maydonlari + `next_task` (yoki `null`):
 }
 ```
 
-Agar `repeat_unit != none` — keyingi kun/hafta/... uchun yangi task avtomatik yaratiladi.
+`PATCH /tasks/{id}/` `{ "is_completed": true }` ham `next_task` qaytaradi.  
+Frontend qo‘lda keyingi task yaratmasin — faqat `next_task` ni UI ga qo‘shsin.
 
+Batafsil: [RECURRING_TASKS.md](./RECURRING_TASKS.md)
 ### O‘chirish
 
 ```http

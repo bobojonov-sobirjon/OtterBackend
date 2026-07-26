@@ -97,16 +97,96 @@ def ensure_series_id(task: Task) -> uuid.UUID:
     return task.series_id
 
 
+def _existing_next_occurrence(task: Task) -> Task | None:
+    """Idempotent lookup: child spawned from this task, or next open in series."""
+    child = (
+        task.child_occurrences.filter(is_completed=False)
+        .order_by("created_at", "id")
+        .first()
+    )
+    if child:
+        return child
+    if not task.series_id:
+        return None
+    qs = Task.objects.filter(
+        user=task.user,
+        series_id=task.series_id,
+        is_completed=False,
+    ).exclude(pk=task.pk)
+    if task.due_at is not None:
+        later = qs.filter(due_at__gt=task.due_at).order_by("due_at", "id").first()
+        if later:
+            return later
+    return qs.filter(parent_task=task).order_by("created_at", "id").first()
+
+
+def _next_schedule(task: Task) -> tuple:
+    """
+    Compute next occurrence datetimes from this instance.
+    Prefer due_at as recurrence anchor; also shift start/end/reminder.
+    """
+    unit = task.repeat_unit
+    interval = task.repeat_interval or 1
+    next_due = shift_dt(task.due_at, unit, interval)
+    next_start = shift_dt(task.start_at, unit, interval)
+    next_end = shift_dt(task.end_at, unit, interval)
+    next_reminder = shift_dt(task.reminder_at, unit, interval)
+
+    # If task had no due_at but had start_at, keep due empty unless client used due.
+    # If neither date exists, anchor due_at from "now" so the series can continue.
+    if next_due is None and next_start is None and task.due_at is None and task.start_at is None:
+        next_due = shift_dt(timezone.now(), unit, interval)
+        if task.reminder_offset_minutes is not None:
+            next_reminder = next_due - timedelta(minutes=task.reminder_offset_minutes)
+    return next_due, next_start, next_end, next_reminder
+
+
+def _copy_task_files(source: Task, target: Task) -> None:
+    """Copy image + attachments onto the next occurrence (separate file rows)."""
+    from django.core.files.base import ContentFile
+
+    from .models import TaskAttachment
+
+    if source.image:
+        source.image.open("rb")
+        try:
+            raw = source.image.read()
+        finally:
+            source.image.close()
+        name = source.image.name.rsplit("/", 1)[-1]
+        target.image.save(name, ContentFile(raw), save=True)
+
+    for att in source.attachments.all():
+        if not att.file:
+            continue
+        att.file.open("rb")
+        try:
+            raw = att.file.read()
+        finally:
+            att.file.close()
+        filename = att.original_name or att.file.name.rsplit("/", 1)[-1]
+        TaskAttachment.objects.create(
+            task=target,
+            file=ContentFile(raw, name=filename),
+            original_name=att.original_name or filename,
+            content_type=att.content_type,
+            size=att.size or len(raw),
+        )
+
+
 @transaction.atomic
 def complete_task_with_repeat(task: Task) -> tuple[Task, Task | None]:
     """
-    Mark task completed. If recurring — create next occurrence in same series.
+    Spawn-on-complete:
+    - mark this task done
+    - if recurring, create exactly ONE next occurrence (same series_id)
+    - idempotent: re-complete returns the same next_task
     Returns (completed_task, next_task_or_none).
     """
     task = Task.objects.select_for_update().get(pk=task.pk)
-    existing_next = task.child_occurrences.order_by("created_at", "id").first()
+
     if task.is_completed:
-        return task, existing_next
+        return task, _existing_next_occurrence(task)
 
     task.mark_completed(True)
     task.save(update_fields=["is_completed", "completed_at", "updated_at"])
@@ -115,13 +195,12 @@ def complete_task_with_repeat(task: Task) -> tuple[Task, Task | None]:
         return task, None
 
     series_id = ensure_series_id(task)
-    unit = task.repeat_unit
-    interval = task.repeat_interval or 1
 
-    next_due = shift_dt(task.due_at, unit, interval)
-    next_start = shift_dt(task.start_at, unit, interval)
-    next_end = shift_dt(task.end_at, unit, interval)
-    next_reminder = shift_dt(task.reminder_at, unit, interval)
+    existing = _existing_next_occurrence(task)
+    if existing:
+        return task, existing
+
+    next_due, next_start, next_end, next_reminder = _next_schedule(task)
 
     if task.repeat_until:
         anchor = next_due or next_start
@@ -137,6 +216,7 @@ def complete_task_with_repeat(task: Task) -> tuple[Task, Task | None]:
         end_at=next_end,
         reminder_at=next_reminder,
         reminder_offset_minutes=task.reminder_offset_minutes,
+        reminder_delivered_at=None,
         repeat_unit=task.repeat_unit,
         repeat_interval=task.repeat_interval,
         repeat_until=task.repeat_until,
@@ -147,9 +227,8 @@ def complete_task_with_repeat(task: Task) -> tuple[Task, Task | None]:
         is_all_day=task.is_all_day,
         is_completed=False,
     )
-    if task.image:
-        next_task.image.name = task.image.name
-        next_task.save(update_fields=["image", "updated_at"])
+    _copy_task_files(task, next_task)
+    next_task.refresh_from_db()
     return task, next_task
 
 

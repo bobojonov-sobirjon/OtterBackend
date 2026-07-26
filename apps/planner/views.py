@@ -55,6 +55,16 @@ from .services import (
 )
 
 
+def _task_complete_payload(task, next_task, *, request):
+    """Completed task fields at root + nested next_task (spawn-on-complete)."""
+    ctx = {"request": request, "now": timezone.localtime()}
+    payload = dict(TaskSerializer(task, context=ctx).data)
+    payload["next_task"] = (
+        TaskSerializer(next_task, context=ctx).data if next_task else None
+    )
+    return payload
+
+
 def _default_sound(key: str, category: str) -> Sound | None:
     return Sound.objects.filter(key=key, category=category, is_active=True).first()
 
@@ -188,6 +198,31 @@ class TaskViewSet(viewsets.ModelViewSet):
         serializer.save()
         reassign_matrix_tasks(self.request.user)
 
+    def update(self, request, *args, **kwargs):
+        """PATCH/PUT: if completing a recurring task, include nested next_task."""
+        partial = kwargs.pop("partial", False)
+        instance = self.get_object()
+        serializer = self.get_serializer(instance, data=request.data, partial=partial)
+        serializer.is_valid(raise_exception=True)
+        self.perform_update(serializer)
+        task = serializer.instance
+        completing = "is_completed" in request.data and str(
+            request.data.get("is_completed")
+        ).lower() in {"1", "true", "yes"}
+        if completing:
+            # Idempotent: returns existing next_task if already spawned.
+            completed, next_task = complete_task_with_repeat(task)
+            return Response(
+                _task_complete_payload(completed, next_task, request=request),
+                status=200,
+            )
+        return Response(
+            TaskSerializer(
+                task, context={"request": request, "now": timezone.localtime()}
+            ).data,
+            status=200,
+        )
+
     def destroy(self, request, *args, **kwargs):
         task = self.get_object()
         scope = request.query_params.get("scope") or request.data.get("scope") or "this"
@@ -252,22 +287,19 @@ class TaskViewSet(viewsets.ModelViewSet):
         tags=["Задачи"],
         summary="Отметить задачу выполненной",
         description=(
-            "Ставит статус выполнено. Если задан повтор (`repeat_unit` ≠ none), "
-            "автоматически создаётся следующее вхождение. "
-            "Ответ: `{ task, next_task }`."
+            "Spawn-on-complete: ставит статус выполнено. "
+            "Если `repeat_unit` ≠ `none` — создаётся ровно одно следующее вхождение "
+            "с тем же `series_id`. Ответ: поля завершённой задачи + `next_task`."
         ),
     )
     @action(detail=True, methods=["post"], url_path="complete")
     def complete(self, request, pk=None):
         task = self.get_object()
         completed, next_task = complete_task_with_repeat(task)
-        ctx = {"request": request, "now": timezone.localtime()}
-        # Backward-compatible: task fields at root + optional next_task
-        payload = TaskSerializer(completed, context=ctx).data
-        payload["next_task"] = (
-            TaskSerializer(next_task, context=ctx).data if next_task else None
+        return Response(
+            _task_complete_payload(completed, next_task, request=request),
+            status=200,
         )
-        return Response(payload, status=200)
 
     @extend_schema(tags=["Задачи"], summary="Снять отметку выполнения")
     @action(detail=True, methods=["post"], url_path="uncomplete")
@@ -586,12 +618,10 @@ class ReminderCompleteAPIView(APIView):
         """Завершает задачу и создаёт следующее повторение при необходимости."""
         task = get_object_or_404(Task, id=task_id, user=request.user)
         completed, next_task = complete_task_with_repeat(task)
-        context = {"request": request, "now": timezone.localtime()}
-        payload = TaskSerializer(completed, context=context).data
-        payload["next_task"] = (
-            TaskSerializer(next_task, context=context).data if next_task else None
+        return Response(
+            _task_complete_payload(completed, next_task, request=request),
+            status=200,
         )
-        return Response(payload, status=200)
 
 
 class FCMDeviceListCreateAPIView(APIView):

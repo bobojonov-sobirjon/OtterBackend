@@ -47,6 +47,90 @@ class PlannerBacklogTests(TestCase):
         self.assertEqual(first_next.id, second_next.id)
         self.assertEqual(Task.objects.filter(parent_task=task).count(), 1)
 
+    def test_create_recurring_single_row_with_series_id(self):
+        """Create recurring → exactly one row + series_id, no pre-generated future."""
+        due = timezone.now() + timedelta(days=1)
+        response = self.client.post(
+            "/api/v1/tasks/",
+            {
+                "title": "Har kuni",
+                "due_at": due.isoformat(),
+                "repeat_unit": "day",
+                "repeat_interval": 1,
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertIsNotNone(response.data.get("series_id"))
+        self.assertEqual(
+            Task.objects.filter(user=self.user, title="Har kuni").count(),
+            1,
+        )
+
+    def test_complete_api_returns_nested_next_task(self):
+        """POST /complete/ must include full next_task for recurring tasks."""
+        due = timezone.now().replace(microsecond=0) + timedelta(days=1)
+        create = self.client.post(
+            "/api/v1/tasks/",
+            {
+                "title": "Spawn test",
+                "due_at": due.isoformat(),
+                "repeat_unit": "day",
+                "repeat_interval": 1,
+                "priority": "high",
+            },
+            format="json",
+        )
+        self.assertEqual(create.status_code, 201)
+        task_id = create.data["id"]
+        series_id = create.data["series_id"]
+
+        complete = self.client.post(f"/api/v1/tasks/{task_id}/complete/")
+        self.assertEqual(complete.status_code, 200)
+        self.assertTrue(complete.data["is_completed"])
+        self.assertIn("next_task", complete.data)
+        next_task = complete.data["next_task"]
+        self.assertIsNotNone(next_task)
+        self.assertFalse(next_task["is_completed"])
+        self.assertEqual(next_task["series_id"], series_id)
+        self.assertEqual(next_task["title"], "Spawn test")
+        self.assertEqual(next_task["priority"], "high")
+        self.assertNotEqual(next_task["id"], task_id)
+        # next due = +1 day
+        self.assertIsNotNone(next_task["due_at"])
+        self.assertEqual(
+            Task.objects.filter(user=self.user, series_id=series_id).count(),
+            2,
+        )
+
+    def test_delete_scope_series(self):
+        """DELETE ?scope=series removes all occurrences with same series_id."""
+        due = timezone.now() + timedelta(days=1)
+        create = self.client.post(
+            "/api/v1/tasks/",
+            {
+                "title": "Series del",
+                "due_at": due.isoformat(),
+                "repeat_unit": "week",
+                "repeat_interval": 1,
+            },
+            format="json",
+        )
+        task_id = create.data["id"]
+        series_id = create.data["series_id"]
+        self.client.post(f"/api/v1/tasks/{task_id}/complete/")
+        self.assertEqual(
+            Task.objects.filter(user=self.user, series_id=series_id).count(),
+            2,
+        )
+        deleted = self.client.delete(f"/api/v1/tasks/{task_id}/?scope=series")
+        self.assertEqual(deleted.status_code, 200)
+        self.assertEqual(deleted.data["scope"], "series")
+        self.assertEqual(
+            Task.objects.filter(user=self.user, series_id=series_id).count(),
+            0,
+        )
+
     def test_matrix_rules_reassign_task(self):
         """Комбинация overdue + high переносит задачу в первый блок."""
         MatrixBlockSetting.objects.create(

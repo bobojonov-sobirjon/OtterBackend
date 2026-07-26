@@ -727,11 +727,34 @@ Refresh-токен недействителен или просрочен.
 | **Auth** | **Bearer required** |
 | **Body** | пустое |
 
-> Аналог свайпа вправо.
+> Аналог свайпа вправо. **Spawn-on-complete:** если `repeat_unit ≠ none`, создаётся ровно одно следующее вхождение.
 
 #### Success response `200`
 
-Полный объект Task с `is_completed: true`.
+Поля завершённой задачи + вложенный `next_task` (или `null` если повтор нет / `repeat_until` закончился):
+
+```json
+{
+  "id": 10,
+  "title": "Ежедневная",
+  "is_completed": true,
+  "series_id": "a1b2c3d4-...",
+  "due_at": "2026-07-26T10:00:00+05:00",
+  "next_task": {
+    "id": 11,
+    "title": "Ежедневная",
+    "is_completed": false,
+    "series_id": "a1b2c3d4-...",
+    "due_at": "2026-07-27T10:00:00+05:00",
+    "repeat_unit": "day",
+    "repeat_interval": 1
+  }
+}
+```
+
+UI: если `next_task != null` — добавить его в список. **Не создавайте** следующее вхождение вручную через `POST /tasks/`.
+
+`PATCH /tasks/{id}/` с `{ "is_completed": true }` также возвращает `next_task`.
 
 ---
 
