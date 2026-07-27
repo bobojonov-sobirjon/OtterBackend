@@ -60,6 +60,11 @@ urlpatterns = [
     
     # API v1 (versioned)
     path('api/v1/', include((api_v1_patterns, 'api_v1'), namespace='v1')),
+    # Spec alias: /api/notifications/  (== /api/v1/notifications/)
+    path(
+        'api/notifications/',
+        include(('apps.planner.notification_urls', 'notifications_api')),
+    ),
 ]
 
 # Static and Media files

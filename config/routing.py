@@ -1,7 +1,9 @@
-from django.urls import re_path
+from django.urls import path
 
-# Пока websocket endpoints не описаны — оставляем пустым,
-# чтобы ASGI не падал при запуске.
+from apps.planner.consumers import NotificationConsumer
+
+# JWT: /ws/notifications/<access_token>/  or  /ws/notifications/?token=<access_token>
 websocket_urlpatterns = [
+    path("ws/notifications/<str:token>/", NotificationConsumer.as_asgi()),
+    path("ws/notifications/", NotificationConsumer.as_asgi()),
 ]
-

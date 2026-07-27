@@ -30,15 +30,21 @@ def get_websocket_application():
             URLRouter(websocket_urlpatterns)
         )
     )
-    
+
     # Only use AllowedHostsOriginValidator in production
     if not settings.DEBUG:
         websocket_app = AllowedHostsOriginValidator(websocket_app)
-    
+
     return websocket_app
+
+
+async def websocket_application(scope, receive, send):
+    """Lazy wrapper so DEBUG / CHANNEL_LAYERS overrides apply in tests."""
+    app = get_websocket_application()
+    return await app(scope, receive, send)
 
 
 application = ProtocolTypeRouter({
     "http": django_asgi_app,
-    "websocket": get_websocket_application(),
+    "websocket": websocket_application,
 })

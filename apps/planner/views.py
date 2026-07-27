@@ -687,7 +687,7 @@ class FCMDeviceDetailAPIView(APIView):
 
 class NotificationPagination(LimitOffsetPagination):
     default_limit = 20
-    max_limit = 100
+    max_limit = 20
 
 
 class UserNotificationListAPIView(APIView):
@@ -700,8 +700,9 @@ class UserNotificationListAPIView(APIView):
         tags=["Уведомления"],
         summary="Список своих уведомлений",
         description=(
-            "Возвращает только уведомления авторизованного пользователя. "
-            "Фильтр: `?is_read=true|false`. Пагинация: `limit` / `offset`."
+            "Только уведомления текущего пользователя. "
+            "Retention: в БД хранятся последние 20. "
+            "`limit` default/max = 20. Фильтр: `?is_read=true|false`."
         ),
         parameters=[
             OpenApiParameter(
@@ -716,6 +717,8 @@ class UserNotificationListAPIView(APIView):
         responses={200: UserNotificationSerializer(many=True)},
     )
     def get(self, request):
+        from .notification_service import unread_count_for
+
         qs = UserNotification.objects.filter(user=request.user)
         is_read = request.query_params.get("is_read")
         if is_read is not None:
@@ -730,9 +733,7 @@ class UserNotificationListAPIView(APIView):
                     status=400,
                 )
 
-        unread_count = UserNotification.objects.filter(
-            user=request.user, is_read=False
-        ).count()
+        unread_count = unread_count_for(request.user)
         paginator = self.pagination_class()
         page = paginator.paginate_queryset(qs, request, view=self)
         data = UserNotificationSerializer(page, many=True).data
@@ -749,10 +750,9 @@ class UserNotificationUnreadCountAPIView(APIView):
         summary="Количество непрочитанных уведомлений",
     )
     def get(self, request):
-        count = UserNotification.objects.filter(
-            user=request.user, is_read=False
-        ).count()
-        return Response({"unread_count": count}, status=200)
+        from .notification_service import unread_count_for
+
+        return Response({"unread_count": unread_count_for(request.user)}, status=200)
 
 
 class UserNotificationReadAllAPIView(APIView):
@@ -763,10 +763,9 @@ class UserNotificationReadAllAPIView(APIView):
         summary="Отметить все уведомления прочитанными",
     )
     def post(self, request):
-        now = timezone.now()
-        updated = UserNotification.objects.filter(
-            user=request.user, is_read=False
-        ).update(is_read=True, read_at=now)
+        from .notification_service import NotificationService
+
+        updated = NotificationService.mark_all_read(request.user)
         return Response({"updated": updated, "unread_count": 0}, status=200)
 
 
@@ -775,13 +774,20 @@ class UserNotificationDetailAPIView(APIView):
 
     @extend_schema(
         tags=["Уведомления"],
-        summary="Получить одно уведомление",
+        summary="Получить одно уведомление (auto mark-read)",
+        description=(
+            "Только своё. Если `is_read=false` — автоматически помечает прочитанным "
+            "и шлёт WS `notification.updated`."
+        ),
         responses={200: UserNotificationSerializer},
     )
     def get(self, request, notification_id: int):
+        from .notification_service import NotificationService
+
         item = get_object_or_404(
             UserNotification, id=notification_id, user=request.user
         )
+        item = NotificationService.mark_read(item)
         return Response(UserNotificationSerializer(item).data, status=200)
 
     @extend_schema(
@@ -789,10 +795,12 @@ class UserNotificationDetailAPIView(APIView):
         summary="Удалить уведомление",
     )
     def delete(self, request, notification_id: int):
+        from .notification_service import NotificationService
+
         item = get_object_or_404(
             UserNotification, id=notification_id, user=request.user
         )
-        item.delete()
+        NotificationService.delete(item)
         return Response(status=204)
 
 
@@ -805,13 +813,12 @@ class UserNotificationReadAPIView(APIView):
         responses={200: UserNotificationSerializer},
     )
     def post(self, request, notification_id: int):
+        from .notification_service import NotificationService
+
         item = get_object_or_404(
             UserNotification, id=notification_id, user=request.user
         )
-        if not item.is_read:
-            item.is_read = True
-            item.read_at = timezone.now()
-            item.save(update_fields=["is_read", "read_at"])
+        item = NotificationService.mark_read(item)
         return Response(UserNotificationSerializer(item).data, status=200)
 
 

@@ -320,6 +320,8 @@ class NotificationDeliverySerializer(serializers.ModelSerializer):
 
 
 class UserNotificationSerializer(serializers.ModelSerializer):
+    data = serializers.SerializerMethodField()
+
     class Meta:
         model = UserNotification
         fields = (
@@ -334,6 +336,11 @@ class UserNotificationSerializer(serializers.ModelSerializer):
             "created_at",
         )
         read_only_fields = fields
+
+    def get_data(self, obj: UserNotification) -> dict[str, str]:
+        from .notification_service import stringify_data
+
+        return stringify_data(obj.data)
 
 
 class ReminderSnoozeSerializer(serializers.Serializer):

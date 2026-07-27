@@ -268,6 +268,9 @@ class UserNotification(models.Model):
 
     class Type(models.TextChoices):
         TASK_REMINDER = "task_reminder", "Напоминание о задаче"
+        TASK_ASSIGNED = "task_assigned", "Задача назначена"
+        TASK_UPDATED = "task_updated", "Задача обновлена"
+        TASK_COMPLETED = "task_completed", "Задача выполнена"
         SYSTEM = "system", "Системное"
         PREMIUM = "premium", "Премиум"
 

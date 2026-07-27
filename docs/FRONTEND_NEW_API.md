@@ -11,6 +11,7 @@ Bog‘liq hujjatlar:
 - Umumiy API: [MOBILE_API.md](./MOBILE_API.md)
 - Premium / Robokassa SDK: [PAYMENT_MOBILE_SDK.md](./PAYMENT_MOBILE_SDK.md)
 - Texnik backend notes: [BACKLOG_BACKEND_API.md](./BACKLOG_BACKEND_API.md)
+- Notifications REST + WS: [NOTIFICATIONS.md](./NOTIFICATIONS.md)
 
 ---
 
@@ -19,7 +20,7 @@ Bog‘liq hujjatlar:
 | Modul | Nima qilish kerak (frontend) |
 |---|---|
 | **FCM Devices** | Login dan keyin token yuborish, logout da o‘chirish |
-| **Notifications inbox** | `GET /notifications/` — o‘z notificationlari; badge uchun unread-count |
+| **Notifications inbox** | `GET /notifications/` — o‘z notificationlari; badge uchun unread-count; WS real-time |
 | **Reminders / Push** | Notification action → complete / snooze API |
 | **Repeat tasks** | Complete → `next_task`; delete → `scope` |
 | **Attachments** | Multipart upload / list / delete |

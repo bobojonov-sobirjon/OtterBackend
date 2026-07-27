@@ -20,11 +20,6 @@ from .views import (
     SoundCatalogAPIView,
     SettingsStubActionAPIView,
     TaskViewSet,
-    UserNotificationDetailAPIView,
-    UserNotificationListAPIView,
-    UserNotificationReadAllAPIView,
-    UserNotificationReadAPIView,
-    UserNotificationUnreadCountAPIView,
 )
 
 router = DefaultRouter()
@@ -54,31 +49,7 @@ urlpatterns = [
         FCMDeviceDetailAPIView.as_view(),
         name="fcm-device-detail",
     ),
-    path(
-        "notifications/",
-        UserNotificationListAPIView.as_view(),
-        name="notifications-list",
-    ),
-    path(
-        "notifications/unread-count/",
-        UserNotificationUnreadCountAPIView.as_view(),
-        name="notifications-unread-count",
-    ),
-    path(
-        "notifications/read-all/",
-        UserNotificationReadAllAPIView.as_view(),
-        name="notifications-read-all",
-    ),
-    path(
-        "notifications/<int:notification_id>/",
-        UserNotificationDetailAPIView.as_view(),
-        name="notifications-detail",
-    ),
-    path(
-        "notifications/<int:notification_id>/read/",
-        UserNotificationReadAPIView.as_view(),
-        name="notifications-read",
-    ),
+    path("notifications/", include("apps.planner.notification_urls")),
     path("sounds/", SoundCatalogAPIView.as_view(), name="sound-catalog"),
     path("pomodoro/settings/", PomodoroSettingsAPIView.as_view(), name="pomodoro-settings"),
     path("pomodoro/sessions/", PomodoroSessionAPIView.as_view(), name="pomodoro-sessions"),

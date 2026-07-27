@@ -32,7 +32,14 @@ def _notification_data(task: Task, *, notification_id: int | None = None) -> dic
 
 
 def create_task_reminder_inbox(task: Task) -> UserNotification:
-    """Создаёт или обновляет непрочитанное in-app уведомление по задаче."""
+    """Создаёт или обновляет непрочитанное in-app уведомление + WS push."""
+    from .notification_service import (
+        NotificationService,
+        _ws_send,
+        serialize_notification,
+        unread_count_for,
+    )
+
     data = _notification_data(task)
     existing = (
         UserNotification.objects.filter(
@@ -49,20 +56,24 @@ def create_task_reminder_inbox(task: Task) -> UserNotification:
         existing.body = task.title
         existing.data = {**data, "notification_id": str(existing.id)}
         existing.save(update_fields=["title", "body", "data"])
+        _ws_send(
+            task.user_id,
+            {
+                "event": "notification.updated",
+                "notification": serialize_notification(existing),
+                "unread_count": unread_count_for(task.user),
+            },
+        )
         return existing
 
-    notification = UserNotification.objects.create(
+    return NotificationService.create(
         user=task.user,
-        task=task,
         type=UserNotification.Type.TASK_REMINDER,
         title="Напоминание о задаче",
         body=task.title,
         data=data,
-        is_read=False,
+        task=task,
     )
-    notification.data = {**data, "notification_id": str(notification.id)}
-    notification.save(update_fields=["data"])
-    return notification
 
 
 def _message_for_device(
