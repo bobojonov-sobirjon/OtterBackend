@@ -3,16 +3,62 @@
 > **Kim uchun:** Nuxt (Web) + Flutter (Mobile) — bir xil contract  
 > **REST (asosiy):** `/api/v1/notifications/`  
 > **REST (alias):** `/api/notifications/`  
-> **WS:** `wss://admin.ottertime.ru/ws/notifications/<access_token>/`  
-> yoki `wss://...?token=<access_token>`  
-> **Auth:** Bearer JWT (REST) / JWT in path yoki query (WS)
+> **WS (tavsiya):** `wss://admin.ottertime.ru/ws/notifications/?token=<access_token>`  
+> **Auth:** Bearer JWT (REST) / JWT query yoki path (WS)
+
+---
+
+## Muhim: Web ulanish ishlamayotganda
+
+Brauzer `Origin: https://ottertime.ru` yuboradi, API esa `admin.ottertime.ru`.  
+Backend endi `ottertime.ru` ni WS Origin allowlistga qo‘shadi — **deploy qilish shart**.
+
+### Frontend (Nodirbek) — query token
+
+```ts
+const ws = new WebSocket(
+  `wss://admin.ottertime.ru/ws/notifications/?token=${encodeURIComponent(accessToken)}`,
+)
+ws.onopen = () => console.log('WS ok')
+ws.onclose = (e) => console.log('WS close', e.code) // 4401 = auth
+ws.onerror = (e) => console.error('WS error', e)
+```
+
+### Backend / DevOps checklist
+
+1. Yangi kodni **deploy** qiling (WS consumer + Origin allowlist).
+2. Process **Daphne/ASGI** bo‘lsin (`gunicorn` WSGI WebSocket bermaydi):
+
+```bash
+daphne -b 127.0.0.1 -p 8000 config.asgi:application
+```
+
+3. Nginx `/ws/` uchun Upgrade:
+
+```nginx
+location /ws/ {
+    proxy_pass http://127.0.0.1:8000;
+    proxy_http_version 1.1;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 86400;
+}
+```
+
+4. `.env`:
+
+```env
+CORS_ORIGINS=https://ottertime.ru,https://www.ottertime.ru,https://admin.ottertime.ru,http://localhost:3000
+```
 
 ---
 
 ## Retention
 
-Har user uchun DB da **oxirgi 20** ta notification saqlanadi.  
-21-chi yaratilganda eng eskisi hard-delete qilinadi.
+Har user uchun DB da **oxirgi 20** ta notification.  
+21-chi → eng eskisi o‘chiriladi.
 
 ---
 
@@ -37,9 +83,7 @@ Har user uchun DB da **oxirgi 20** ta notification saqlanadi.
 }
 ```
 
-`data` — har doim `Record<string, string>` (nested object bo‘lsa JSON string).
-
-`type` misollar: `task_reminder`, `task_assigned`, `task_updated`, `task_completed`, `system`, `premium`.
+`data` = `Record<string, string>`.
 
 ---
 
@@ -47,168 +91,40 @@ Har user uchun DB da **oxirgi 20** ta notification saqlanadi.
 
 | Method | URL | Izoh |
 |---|---|---|
-| `GET` | `/api/v1/notifications/` | List (`is_read`, `limit`≤20, `offset`) + `unread_count` |
-| `GET` | `/api/v1/notifications/{id}/` | **Auto mark-read** agar unread |
+| `GET` | `/api/v1/notifications/` | List + `unread_count` (`limit` max 20) |
+| `GET` | `/api/v1/notifications/{id}/` | Auto mark-read |
 | `GET` | `/api/v1/notifications/unread-count/` | `{ "unread_count": N }` |
-| `POST` | `/api/v1/notifications/{id}/read/` | Idempotent mark-read |
-| `POST` | `/api/v1/notifications/read-all/` | `{ "updated": N, "unread_count": 0 }` |
+| `POST` | `/api/v1/notifications/{id}/read/` | Idempotent |
+| `POST` | `/api/v1/notifications/read-all/` | `{ "updated", "unread_count": 0 }` |
 | `DELETE` | `/api/v1/notifications/{id}/` | `204` |
 
-Boshqa userniki → **404**.
-
-### List response
-
-```json
-{
-  "count": 2,
-  "next": null,
-  "previous": null,
-  "unread_count": 1,
-  "results": [ /* NotificationItem[] */ ]
-}
-```
+Boshqa user → **404**.
 
 ---
 
-## WebSocket
+## WebSocket events
 
-### Connect
-
-```text
-wss://admin.ottertime.ru/ws/notifications/<ACCESS_JWT>/
-```
-
-yoki
-
-```text
-wss://admin.ottertime.ru/ws/notifications/?token=<ACCESS_JWT>
-```
-
-- Auth fail → close code **4401**
-- Auth OK → group `user_{id}`; darhol:
+Connect dan keyin:
 
 ```json
 { "event": "unread_count", "unread_count": 3 }
 ```
 
-### Heartbeat
+| event | Payload |
+|---|---|
+| `notification.created` | `{ notification, unread_count }` |
+| `notification.updated` | `{ notification, unread_count }` |
+| `notification.deleted` | `{ id, unread_count }` |
+| `notifications.read_all` | `{ unread_count: 0 }` |
+| `pong` | ping javobi |
 
-Client → `{ "event": "ping" }`  
-Server → `{ "event": "pong" }`
-
-### Server → Client events
-
-**1) notification.created**
-
-```json
-{
-  "event": "notification.created",
-  "notification": { /* NotificationItem */ },
-  "unread_count": 4
-}
-```
-
-**2) notification.updated** (mark-read / GET-by-id auto-read)
-
-```json
-{
-  "event": "notification.updated",
-  "notification": { /* is_read: true */ },
-  "unread_count": 3
-}
-```
-
-**3) notification.deleted**
-
-```json
-{
-  "event": "notification.deleted",
-  "id": 15,
-  "unread_count": 2
-}
-```
-
-**4) notifications.read_all**
-
-```json
-{
-  "event": "notifications.read_all",
-  "unread_count": 0
-}
-```
-
-**5) unread_count** (connect da / ixtiyoriy)
-
-```json
-{ "event": "unread_count", "unread_count": 0 }
-```
-
-Multi-tab: bir tabda `read-all` → boshqa tablar WS event oladi.
-
----
-
-## Flutter misol (WS)
-
-```dart
-final uri = Uri.parse('wss://admin.ottertime.ru/ws/notifications/$accessToken/');
-final channel = WebSocketChannel.connect(uri);
-
-channel.stream.listen((raw) {
-  final msg = jsonDecode(raw);
-  switch (msg['event']) {
-    case 'notification.created':
-      // badge + list insert
-      break;
-    case 'notifications.read_all':
-      // badge = 0
-      break;
-  }
-});
-
-// heartbeat
-channel.sink.add(jsonEncode({'event': 'ping'}));
-```
-
-## Nuxt / browser
-
-```ts
-const ws = new WebSocket(`wss://admin.ottertime.ru/ws/notifications/${accessToken}/`)
-ws.onmessage = (e) => {
-  const msg = JSON.parse(e.data)
-  if (msg.event === 'notification.created') {
-    // update store + badge
-  }
-}
-```
-
----
-
-## Backend: yaratish (internal)
-
-```python
-from apps.planner.notification_service import NotificationService
-
-NotificationService.create(
-    user=user,
-    type="system",
-    title="Otter",
-    body="Xush kelibsiz!",
-    data={"deeplink": "otter://home"},
-    task=None,  # yoki Task instance / id
-)
-```
-
-Bu: DB insert → trim(20) → WS `notification.created`.  
-Task reminderlar FCM + shu service orqali inboxga yoziladi.
+Client ping: `{ "event": "ping" }`.
 
 ---
 
 ## Checklist
 
-- [ ] REST: `/api/v1/notifications/` (yoki alias `/api/notifications/`)
-- [ ] Login dan keyin WS connect + JWT
-- [ ] `notification.created` → badge/list
-- [ ] GET by id → auto-read (unread kamayadi)
-- [ ] `read-all` + multi-tab sync
-- [ ] Ping/pong + reconnect
-- [ ] Boshqa user 404
+- [ ] Deploy + Daphne + nginx `/ws/` Upgrade
+- [ ] `CORS_ORIGINS` da `https://ottertime.ru`
+- [ ] Nuxt: `?token=` + `onclose` code log
+- [ ] Logout da WS close, login da reconnect

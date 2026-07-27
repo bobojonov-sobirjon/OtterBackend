@@ -32,6 +32,8 @@ ALLOWED_HOSTS = [
     "localhost",
     "127.0.0.1",
     "admin.ottertime.ru",
+    "ottertime.ru",
+    "www.ottertime.ru",
 ]
 
 # Security headers (production uchun)
@@ -281,8 +283,16 @@ SIMPLE_JWT = {
 # CORS SETTINGS
 # =============================================================================
 
-_cors_origins = os.getenv('CORS_ORIGINS', 'http://localhost:3000, http://localhost:8000, "http://159.194.221.54:8005", "https://admin.ottertime.ru"')
-CORS_ALLOWED_ORIGINS = [o.strip() for o in _cors_origins.split(',') if o.strip()]
+_cors_origins = os.getenv(
+    'CORS_ORIGINS',
+    'http://localhost:3000,http://localhost:8000,http://127.0.0.1:5173,'
+    'https://ottertime.ru,https://www.ottertime.ru,https://admin.ottertime.ru',
+)
+CORS_ALLOWED_ORIGINS = [
+    o.strip().strip('"').strip("'")
+    for o in _cors_origins.split(',')
+    if o.strip().strip('"').strip("'")
+]
 
 CORS_ALLOW_ALL_ORIGINS = DEBUG  # Only in development
 CORS_ALLOW_CREDENTIALS = True
