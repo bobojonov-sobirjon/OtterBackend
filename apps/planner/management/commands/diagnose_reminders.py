@@ -24,7 +24,7 @@ class Command(BaseCommand):
             action="store_true",
             help="Due reminderlarni haqiqatan yuboradi (inbox + FCM).",
         )
-        parser.add_argument("--limit", type=int, default=20)
+        parser.add_argument("--limit", type=int, default=500)
 
     def handle(self, *args, **options):
         now = timezone.now()
@@ -83,6 +83,16 @@ class Command(BaseCommand):
                     user=user,
                 )
                 self.stdout.write(f"stats={stats}")
+
+            # Qayta ko‘rsatish — inbox yaratildimi?
+            self.stdout.write("")
+            self.stdout.write(self.style.NOTICE("=== DISPATCH DAN KEYIN ==="))
+            if task_id:
+                self._inspect_task(task_id, timezone.now())
+            elif user:
+                self._inspect_user(user)
+            else:
+                self._inspect_queue(user=None, limit=min(options["limit"], 20), now=timezone.now())
 
     def _check_firebase(self):
         self.stdout.write(self.style.WARNING("=== FIREBASE ==="))
