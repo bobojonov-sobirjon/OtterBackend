@@ -179,18 +179,18 @@ def send_task_reminder(task: Task) -> dict[str, int]:
     return {"sent": sent, "failed": failed, "skipped": 0, "inbox": 1}
 
 
-def dispatch_due_task_reminders(*, limit: int = 500) -> dict[str, int]:
+def dispatch_due_task_reminders(*, limit: int = 500, user=None) -> dict[str, int]:
     """Находит просроченные reminder_at и отправляет inbox + FCM push."""
     now = timezone.now()
-    tasks = list(
-        Task.objects.filter(
-            is_completed=False,
-            reminder_at__isnull=False,
-            reminder_at__lte=now,
-            reminder_delivered_at__isnull=True,
-        )
-        .order_by("reminder_at")[:limit]
+    qs = Task.objects.filter(
+        is_completed=False,
+        reminder_at__isnull=False,
+        reminder_at__lte=now,
+        reminder_delivered_at__isnull=True,
     )
+    if user is not None:
+        qs = qs.filter(user=user)
+    tasks = list(qs.order_by("reminder_at")[:limit])
     stats = {"tasks": len(tasks), "sent": 0, "failed": 0, "skipped": 0, "inbox": 0}
     for task in tasks:
         result = send_task_reminder(task)

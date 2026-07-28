@@ -26,7 +26,14 @@ class NotificationConsumer(AsyncJsonWebsocketConsumer):
         await self.channel_layer.group_add(self.group_name, self.channel_name)
         await self.accept()
 
-        count = await database_sync_to_async(unread_count_for)(user)
+        # Flush due reminders → inbox (+ WS created events) for this user.
+        def _flush_and_count():
+            from .notifications import dispatch_due_task_reminders
+
+            dispatch_due_task_reminders(limit=100, user=user)
+            return unread_count_for(user)
+
+        count = await database_sync_to_async(_flush_and_count)()
         await self.send_json({"event": "unread_count", "unread_count": count})
 
     async def disconnect(self, code):

@@ -18,7 +18,7 @@ class Command(BaseCommand):
         stats = dispatch_due_task_reminders(limit=limit)
         self.stdout.write(
             self.style.SUCCESS(
-                "tasks={tasks} sent={sent} failed={failed} skipped={skipped}".format(
+                "tasks={tasks} sent={sent} failed={failed} skipped={skipped} inbox={inbox}".format(
                     **stats
                 )
             )

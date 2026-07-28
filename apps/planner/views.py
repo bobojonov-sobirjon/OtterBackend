@@ -543,6 +543,11 @@ class RemindersDueAPIView(APIView):
     )
     def get(self, request):
         activate_user_timezone(request.user)
+        # Flush due reminders into inbox/FCM even if cron is late.
+        from .notifications import dispatch_due_task_reminders
+
+        dispatch_due_task_reminders(limit=100, user=request.user)
+
         until = timezone.now()
         until_raw = request.query_params.get("until")
         if until_raw:
@@ -718,6 +723,10 @@ class UserNotificationListAPIView(APIView):
     )
     def get(self, request):
         from .notification_service import unread_count_for
+        from .notifications import dispatch_due_task_reminders
+
+        # Ensure due task reminders become inbox rows before listing.
+        dispatch_due_task_reminders(limit=100, user=request.user)
 
         qs = UserNotification.objects.filter(user=request.user)
         is_read = request.query_params.get("is_read")
@@ -751,7 +760,9 @@ class UserNotificationUnreadCountAPIView(APIView):
     )
     def get(self, request):
         from .notification_service import unread_count_for
+        from .notifications import dispatch_due_task_reminders
 
+        dispatch_due_task_reminders(limit=100, user=request.user)
         return Response({"unread_count": unread_count_for(request.user)}, status=200)
 
 
