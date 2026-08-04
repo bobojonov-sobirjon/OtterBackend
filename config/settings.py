@@ -431,6 +431,7 @@ JAZZMIN_SETTINGS = {
     "show_sidebar": True,
     "navigation_expanded": True,
     "order_with_respect_to": [
+        "planner.applicationsettings",
         "planner.task",
         "planner.matrixblocksetting",
         "planner.appsettings",
@@ -447,6 +448,7 @@ JAZZMIN_SETTINGS = {
         "accounts.customuser",
     ],
     "icons": {
+        "planner.applicationsettings": "fas fa-download",
         "planner.task": "fas fa-list-check",
         "planner.matrixblocksetting": "fas fa-table-cells",
         "planner.appsettings": "fas fa-gear",

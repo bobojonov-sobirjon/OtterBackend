@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
 
@@ -15,6 +17,13 @@ class NotificationConsumer(AsyncJsonWebsocketConsumer):
     """
 
     group_name: str | None = None
+
+    async def send_json(self, content, close=False):
+        """UTF-8 JSON so Cyrillic titles are readable (not \\uXXXX)."""
+        await self.send(
+            text_data=json.dumps(content, ensure_ascii=False, separators=(",", ":")),
+            close=close,
+        )
 
     async def connect(self):
         user = self.scope.get("user")

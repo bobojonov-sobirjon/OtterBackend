@@ -65,6 +65,11 @@ urlpatterns = [
         'api/notifications/',
         include(('apps.planner.notification_urls', 'notifications_api')),
     ),
+    # Public app distribution (Windows installer + mobile stores)
+    path(
+        'api/app/',
+        include(('apps.planner.app_urls', 'app_distribution')),
+    ),
 ]
 
 # Static and Media files

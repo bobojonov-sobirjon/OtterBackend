@@ -274,7 +274,8 @@ class PlannerBacklogTests(TestCase):
             title="Inbox only",
             reminder_at=timezone.now() - timedelta(seconds=1),
         )
-        result = send_task_reminder(task)
+        with patch("apps.planner.notification_service._ws_send") as ws_mock:
+            result = send_task_reminder(task)
         self.assertEqual(result.get("inbox"), 1)
         task.refresh_from_db()
         self.assertIsNotNone(task.reminder_delivered_at)
@@ -282,6 +283,10 @@ class PlannerBacklogTests(TestCase):
             UserNotification.objects.filter(user=self.user, task=task).count(),
             1,
         )
+        ws_mock.assert_called()
+        payload = ws_mock.call_args[0][1]
+        self.assertEqual(payload["event"], "task.reminder")
+        self.assertEqual(payload["notification"]["type"], "task_reminder")
 
     def test_multiple_attachments_upload(self):
         """POST /attachments/ bir so‘rovda bir nechta fayl qabul qiladi."""
@@ -306,3 +311,54 @@ class PlannerBacklogTests(TestCase):
         self.assertEqual(TaskAttachment.objects.filter(task=task).count(), 2)
         names = {item["original_name"] for item in response.data["attachments"]}
         self.assertEqual(names, {"a.txt", "b.txt"})
+
+    def test_public_windows_and_mobile_app_apis(self):
+        """GET /api/app/windows and /api/app/mobile are public and admin-driven."""
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        from .models import ApplicationSettings
+
+        anon = APIClient()
+        settings_obj = ApplicationSettings.load()
+        settings_obj.windows_version = "1.2.0"
+        settings_obj.windows_force_update = True
+        settings_obj.windows_installer = SimpleUploadedFile(
+            "OtterSetup.exe",
+            b"MZ-fake-exe",
+            content_type="application/octet-stream",
+        )
+        settings_obj.rustore_url = "https://www.rustore.ru/catalog/app/com.otter.app"
+        settings_obj.google_play_url = ""
+        settings_obj.app_store_url = ""
+        settings_obj.save()
+
+        windows = anon.get("/api/app/windows")
+        self.assertEqual(windows.status_code, 200)
+        self.assertEqual(windows.data["version"], "1.2.0")
+        self.assertTrue(windows.data["force_update"])
+        self.assertIsNotNone(windows.data["download_url"])
+        self.assertIn("OtterSetup", windows.data["download_url"])
+
+        mobile = anon.get("/api/app/mobile")
+        self.assertEqual(mobile.status_code, 200)
+        self.assertEqual(
+            mobile.data["rustore"],
+            "https://www.rustore.ru/catalog/app/com.otter.app",
+        )
+        self.assertIsNone(mobile.data["google_play"])
+        self.assertIsNone(mobile.data["app_store"])
+
+        # Immediate reflection after admin change
+        settings_obj.windows_version = "1.3.0"
+        settings_obj.windows_force_update = False
+        settings_obj.google_play_url = "https://play.google.com/store/apps/details?id=com.otter.app"
+        settings_obj.save()
+
+        windows2 = anon.get("/api/app/windows")
+        self.assertEqual(windows2.data["version"], "1.3.0")
+        self.assertFalse(windows2.data["force_update"])
+        mobile2 = anon.get("/api/app/mobile")
+        self.assertEqual(
+            mobile2.data["google_play"],
+            "https://play.google.com/store/apps/details?id=com.otter.app",
+        )

@@ -1,7 +1,10 @@
 from django.contrib import admin
+from django.shortcuts import redirect
+from django.utils.html import format_html
 
 from .models import (
     AppSettings,
+    ApplicationSettings,
     FAQEntry,
     FCMDevice,
     HelpRequest,
@@ -19,6 +22,61 @@ class TaskAttachmentInline(admin.TabularInline):
     model = TaskAttachment
     extra = 0
     readonly_fields = ("created_at", "size", "content_type")
+
+
+@admin.register(ApplicationSettings)
+class ApplicationSettingsAdmin(admin.ModelAdmin):
+    """Singleton: one row for Windows installer + mobile store links."""
+
+    fieldsets = (
+        (
+            "Windows",
+            {
+                "fields": (
+                    "windows_version",
+                    "windows_installer",
+                    "windows_force_update",
+                    "windows_download_preview",
+                )
+            },
+        ),
+        (
+            "Mobile store links",
+            {
+                "fields": (
+                    "rustore_url",
+                    "google_play_url",
+                    "app_store_url",
+                )
+            },
+        ),
+        ("Meta", {"fields": ("updated_at",)}),
+    )
+    readonly_fields = ("updated_at", "windows_download_preview")
+
+    def windows_download_preview(self, obj: ApplicationSettings) -> str:
+        if obj and obj.windows_installer:
+            return format_html(
+                '<a href="{}" target="_blank">{}</a>',
+                obj.windows_installer.url,
+                obj.windows_installer.name,
+            )
+        return "— файл ещё не загружен"
+
+    windows_download_preview.short_description = "Текущий download URL"
+
+    def has_add_permission(self, request):
+        return not ApplicationSettings.objects.exists()
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def changelist_view(self, request, extra_context=None):
+        obj = ApplicationSettings.load()
+        return redirect(
+            f"admin:{obj._meta.app_label}_{obj._meta.model_name}_change",
+            obj.pk,
+        )
 
 
 @admin.register(Task)

@@ -1003,3 +1003,79 @@ class LegalDocumentsAPIView(APIView):
     def get(self, request):
         docs = LegalDocument.objects.all()
         return Response(LegalDocumentSerializer(docs, many=True).data, status=200)
+
+
+def _optional_url(value: str | None) -> str | None:
+    text = (value or "").strip()
+    return text or None
+
+
+class WindowsAppDownloadAPIView(APIView):
+    """Public: latest Windows installer info from Admin Application Settings."""
+
+    authentication_classes = []
+    permission_classes = [permissions.AllowAny]
+
+    @extend_schema(
+        tags=["Application"],
+        summary="Windows download (latest)",
+        responses={
+            200: {
+                "type": "object",
+                "properties": {
+                    "version": {"type": "string"},
+                    "download_url": {"type": "string", "nullable": True},
+                    "force_update": {"type": "boolean"},
+                },
+            }
+        },
+    )
+    def get(self, request):
+        from .models import ApplicationSettings
+
+        settings_obj = ApplicationSettings.load()
+        download_url = None
+        if settings_obj.windows_installer:
+            download_url = request.build_absolute_uri(settings_obj.windows_installer.url)
+        return Response(
+            {
+                "version": settings_obj.windows_version,
+                "download_url": download_url,
+                "force_update": bool(settings_obj.windows_force_update),
+            },
+            status=200,
+        )
+
+
+class MobileAppLinksAPIView(APIView):
+    """Public: mobile store links from Admin Application Settings."""
+
+    authentication_classes = []
+    permission_classes = [permissions.AllowAny]
+
+    @extend_schema(
+        tags=["Application"],
+        summary="Mobile store links",
+        responses={
+            200: {
+                "type": "object",
+                "properties": {
+                    "rustore": {"type": "string", "nullable": True},
+                    "google_play": {"type": "string", "nullable": True},
+                    "app_store": {"type": "string", "nullable": True},
+                },
+            }
+        },
+    )
+    def get(self, request):
+        from .models import ApplicationSettings
+
+        settings_obj = ApplicationSettings.load()
+        return Response(
+            {
+                "rustore": _optional_url(settings_obj.rustore_url),
+                "google_play": _optional_url(settings_obj.google_play_url),
+                "app_store": _optional_url(settings_obj.app_store_url),
+            },
+            status=200,
+        )

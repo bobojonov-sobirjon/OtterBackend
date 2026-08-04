@@ -40,6 +40,31 @@ def stringify_data(data: Any) -> dict[str, str]:
     return out
 
 
+# Distinct WS event names so clients can handle alarms vs inbox inserts.
+WS_EVENT_BY_TYPE = {
+    UserNotification.Type.TASK_REMINDER: "task.reminder",
+    UserNotification.Type.TASK_ASSIGNED: "task.assigned",
+    UserNotification.Type.TASK_UPDATED: "task.updated",
+    UserNotification.Type.TASK_COMPLETED: "task.completed",
+    UserNotification.Type.SYSTEM: "notification.created",
+    UserNotification.Type.PREMIUM: "notification.created",
+}
+
+
+def ws_event_for_type(notification_type: str, *, created: bool = True) -> str:
+    """
+    Map notification.type → WebSocket `event`.
+
+    Task reminders use `task.reminder` (budilnik), not `notification.created`.
+    """
+    key = str(notification_type or "")
+    if key == UserNotification.Type.TASK_REMINDER:
+        return "task.reminder"
+    if not created:
+        return "notification.updated"
+    return WS_EVENT_BY_TYPE.get(key, "notification.created")
+
+
 def serialize_notification(notification: UserNotification) -> dict:
     """NotificationItem JSON (REST + WS)."""
     return {
@@ -59,26 +84,40 @@ def unread_count_for(user) -> int:
     return UserNotification.objects.filter(user=user, is_read=False).count()
 
 
-def _ws_send(user_id: int, payload: dict) -> None:
-    """Push JSON event to all WS connections of this user."""
-    import asyncio
+def _ws_send_now(user_id: int, payload: dict) -> None:
+    """Publish to channel layer immediately (call after DB commit)."""
+    from concurrent.futures import ThreadPoolExecutor
 
     channel_layer = get_channel_layer()
     if channel_layer is None:
         return
     group = user_notifications_group(user_id)
     message = {"type": "notification.event", "payload": payload}
-    try:
+
+    def _publish() -> None:
         async_to_sync(channel_layer.group_send)(group, message)
+
+    try:
+        _publish()
     except RuntimeError:
-        # Already inside a running event loop (e.g. Channels test / async view).
+        # Inside a running event loop: publish from a worker thread.
         try:
-            loop = asyncio.get_running_loop()
-            loop.create_task(channel_layer.group_send(group, message))
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pool.submit(_publish).result(timeout=5)
         except Exception:
             logger.exception("WS notification broadcast failed user_id=%s", user_id)
     except Exception:
         logger.exception("WS notification broadcast failed user_id=%s", user_id)
+
+
+def _ws_send(user_id: int, payload: dict) -> None:
+    """
+    Push JSON event to all WS connections of this user.
+
+    Always defer until the outermost DB transaction commits so clients never
+    receive an event for a rolled-back / not-yet-visible notification.
+    """
+    transaction.on_commit(lambda: _ws_send_now(user_id, payload))
 
 
 def trim_user_notifications(user_id: int, *, keep: int = MAX_NOTIFICATIONS_PER_USER) -> int:
@@ -148,7 +187,7 @@ class NotificationService:
             _ws_send(
                 user.id,
                 {
-                    "event": "notification.created",
+                    "event": ws_event_for_type(notification.type, created=True),
                     "notification": serialize_notification(notification),
                     "unread_count": unread_count_for(user),
                 },

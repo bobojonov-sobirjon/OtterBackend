@@ -59,7 +59,7 @@ def create_task_reminder_inbox(task: Task) -> UserNotification:
         _ws_send(
             task.user_id,
             {
-                "event": "notification.updated",
+                "event": "task.reminder",
                 "notification": serialize_notification(existing),
                 "unread_count": unread_count_for(task.user),
             },

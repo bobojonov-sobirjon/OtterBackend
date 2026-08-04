@@ -167,7 +167,15 @@ class TaskSerializer(serializers.ModelSerializer):
                             )
                         }
                     )
-                attrs["reminder_at"] = anchor - timedelta(minutes=offset)
+                # Normal: remind `offset` minutes before due/start (budilnik).
+                computed = anchor - timedelta(minutes=offset)
+                now = timezone.now()
+                if computed <= now:
+                    # Due already too close/past → don't fire instantly;
+                    # schedule alarm `offset` minutes from now (or now if 0).
+                    attrs["reminder_at"] = now + timedelta(minutes=offset)
+                else:
+                    attrs["reminder_at"] = computed
         return attrs
 
     def create(self, validated_data):

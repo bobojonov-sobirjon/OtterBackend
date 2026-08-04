@@ -231,6 +231,7 @@ class FCMDevice(models.Model):
         ANDROID = "android", "Android"
         IOS = "ios", "iOS"
         WEB = "web", "Web"
+        WINDOWS = "windows", "Windows"
 
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -433,3 +434,66 @@ class LegalDocument(models.Model):
 
     def __str__(self) -> str:
         return self.title
+
+
+class ApplicationSettings(models.Model):
+    """
+    Global app distribution settings (singleton, pk=1).
+    Managed only from Admin; exposed via public GET /api/app/*.
+    """
+
+    windows_version = models.CharField(
+        "Версия Windows-приложения",
+        max_length=32,
+        default="1.0.0",
+        help_text="Например: 1.2.0",
+    )
+    windows_installer = models.FileField(
+        "Windows установщик (.exe)",
+        upload_to="app_releases/windows/",
+        blank=True,
+        help_text="Загрузите или замените OtterSetup.exe — API сразу отдаст новый файл.",
+    )
+    windows_force_update = models.BooleanField(
+        "Принудительное обновление Windows",
+        default=False,
+    )
+    rustore_url = models.URLField(
+        "RuStore",
+        blank=True,
+        default="",
+        help_text="Ссылка на приложение в RuStore",
+    )
+    google_play_url = models.URLField(
+        "Google Play",
+        blank=True,
+        default="",
+        help_text="Опционально, можно оставить пустым",
+    )
+    app_store_url = models.URLField(
+        "App Store",
+        blank=True,
+        default="",
+        help_text="Опционально, можно оставить пустым",
+    )
+    updated_at = models.DateTimeField("Обновлено", auto_now=True)
+
+    class Meta:
+        verbose_name = "Настройки приложения"
+        verbose_name_plural = "0. Настройки приложения (дистрибутив)"
+
+    def __str__(self) -> str:
+        return "Application Settings"
+
+    def save(self, *args, **kwargs):
+        self.pk = 1
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        # Singleton: never delete the only row from admin by accident.
+        pass
+
+    @classmethod
+    def load(cls) -> "ApplicationSettings":
+        obj, _ = cls.objects.get_or_create(pk=1)
+        return obj
