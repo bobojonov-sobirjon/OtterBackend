@@ -1,29 +1,39 @@
-"""Mobile app premium APIs (Robokassa SDK). Web/desktop use apps.billing.views."""
+"""Mobile app premium APIs.
+
+- Robokassa Mobile SDK: checkout → poll payment status (Windows/legacy Android path)
+- RuStore Pay SDK (Android): in-app purchase → verify on backend (no checkout URL)
+"""
 
 from drf_spectacular.utils import extend_schema
-from rest_framework import permissions, status
+from rest_framework import permissions
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.planner.models import PremiumFeatureFlag
 from apps.planner.serializers import PremiumFeatureFlagSerializer
 
-from . import robokassa
-from .models import Payment, Tariff
+from . import robokassa, rustore
+from .models import Payment, Subscription, Tariff
 from .serializers import (
     MobileCheckoutResponseSerializer,
     PaymentSerializer,
     PremiumCheckoutSerializer,
     PremiumTrialSerializer,
+    RuStoreRestoreSerializer,
+    RuStoreVerifySerializer,
     SubscriptionSerializer,
     TariffSerializer,
 )
 from .services import (
+    BillingConflictError,
+    cancel_rustore_subscription,
     cancel_subscription,
     create_mobile_sdk_payment,
     get_or_create_subscription,
     record_consent,
+    restore_rustore_purchase,
     start_promo,
+    verify_rustore_purchase,
 )
 from .views import _client_ip
 
@@ -54,7 +64,8 @@ class MobilePremiumCheckoutAPIView(APIView):
         summary="Создать платёж для Robokassa SDK",
         description=(
             "Возвращает параметры и SignatureValue для официального Robokassa SDK "
-            "(Android/iOS). Пароли Robokassa клиенту не передаются."
+            "(Android/iOS). Пароли Robokassa клиенту не передаются. "
+            "Для RuStore Android используйте POST /premium/rustore/verify/."
         ),
         request=PremiumCheckoutSerializer,
         responses={200: MobileCheckoutResponseSerializer},
@@ -93,6 +104,89 @@ class MobilePremiumCheckoutAPIView(APIView):
             },
             status=200,
         )
+
+
+class MobileRuStoreVerifyAPIView(APIView):
+    """Android RuStore: after in-app purchase, verify with RuStore Public API."""
+
+    permission_classes = [permissions.IsAuthenticated]
+
+    @extend_schema(
+        tags=["Mobile / Премиум / RuStore"],
+        summary="Проверить покупку RuStore и активировать Premium",
+        description=(
+            "Flutter покупает подписку через RuStore Pay SDK (внутри приложения, без URL), "
+            "затем отправляет productId + purchaseId. Backend проверяет покупку в RuStore API "
+            "и только после этого включает premium. "
+            "Рекомендуется передавать appUserId=backend user id при старте покупки."
+        ),
+        request=RuStoreVerifySerializer,
+    )
+    def post(self, request):
+        serializer = RuStoreVerifySerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            code, sub, payment = verify_rustore_purchase(
+                user=request.user,
+                product_id=serializer.validated_data["productId"],
+                purchase_id=serializer.validated_data["purchaseId"],
+                order_id=serializer.validated_data.get("orderId", ""),
+                package_name=serializer.validated_data.get("packageName", ""),
+            )
+        except BillingConflictError as exc:
+            http = 409 if exc.code == "ACTIVE_SUBSCRIPTION_EXISTS" else 400
+            return Response({"code": exc.code, "detail": str(exc)}, status=http)
+        except rustore.RuStoreVerificationError as exc:
+            return Response({"code": exc.code, "detail": str(exc)}, status=400)
+        except rustore.RuStoreError as exc:
+            return Response({"code": "VERIFICATION_FAILED", "detail": str(exc)}, status=503)
+
+        return Response(
+            {
+                "code": code,
+                "provider": "rustore",
+                "subscription": SubscriptionSerializer(sub).data,
+                "payment": PaymentSerializer(payment).data,
+            },
+            status=200,
+        )
+
+
+class MobileRuStoreRestoreAPIView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+
+    @extend_schema(
+        tags=["Mobile / Премиум / RuStore"],
+        summary="Восстановить подписку RuStore",
+        request=RuStoreRestoreSerializer,
+    )
+    def post(self, request):
+        serializer = RuStoreRestoreSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            code, sub, payment = restore_rustore_purchase(
+                user=request.user,
+                product_id=serializer.validated_data.get("productId", ""),
+                purchase_id=serializer.validated_data.get("purchaseId", ""),
+                order_id=serializer.validated_data.get("orderId", ""),
+                package_name=serializer.validated_data.get("packageName", ""),
+            )
+        except BillingConflictError as exc:
+            http = 409 if exc.code == "ACTIVE_SUBSCRIPTION_EXISTS" else 400
+            return Response({"code": exc.code, "detail": str(exc)}, status=http)
+        except rustore.RuStoreVerificationError as exc:
+            return Response({"code": exc.code, "detail": str(exc)}, status=400)
+        except rustore.RuStoreError as exc:
+            return Response({"code": "VERIFICATION_FAILED", "detail": str(exc)}, status=503)
+
+        payload = {
+            "code": code,
+            "provider": "rustore",
+            "subscription": SubscriptionSerializer(sub).data,
+        }
+        if payment is not None:
+            payload["payment"] = PaymentSerializer(payment).data
+        return Response(payload, status=200)
 
 
 class MobilePremiumTrialAPIView(APIView):
@@ -141,9 +235,20 @@ class MobilePremiumTrialAPIView(APIView):
 class MobilePremiumCancelAPIView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
-    @extend_schema(tags=["Mobile / Премиум"], summary="Отменить автопродление (app)")
+    @extend_schema(
+        tags=["Mobile / Премиум"],
+        summary="Отменить автопродление (app)",
+        description=(
+            "Для Robokassa — только локально. "
+            "Для RuStore — локально + попытка отмены auto-renew в RuStore API."
+        ),
+    )
     def post(self, request):
-        sub = cancel_subscription(request.user)
+        sub = get_or_create_subscription(request.user)
+        if sub.provider == Subscription.Provider.RUSTORE:
+            sub = cancel_rustore_subscription(request.user)
+        else:
+            sub = cancel_subscription(request.user)
         return Response(SubscriptionSerializer(sub).data, status=200)
 
 

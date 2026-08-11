@@ -19,6 +19,7 @@ channels-redis>=4.2.0
 # Authentication & Security
 PyJWT>=2.8.0
 python-dotenv>=1.0.0
+cryptography>=42.0.0
 
 # CORS
 django-cors-headers>=4.3.0

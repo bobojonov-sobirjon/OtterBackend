@@ -507,3 +507,14 @@ ROBOKASSA_SEND_RECEIPT = os.getenv("ROBOKASSA_SEND_RECEIPT", "0").lower() in (
     "true",
     "yes",
 )
+
+# =============================================================================
+# RUSTORE (Android in-app subscriptions via Pay SDK)
+# =============================================================================
+# Public API: keyId + private key → JWE Public-Token, then verify purchase.
+RUSTORE_KEY_ID = os.getenv("RUSTORE_KEY_ID", "")
+RUSTORE_PRIVATE_KEY = os.getenv("RUSTORE_PRIVATE_KEY", "")
+RUSTORE_PACKAGE_NAME = os.getenv("RUSTORE_PACKAGE_NAME", "")
+RUSTORE_APP_ID = os.getenv("RUSTORE_APP_ID", "")  # needed for remote cancel
+# 1 = sandbox Public API URLs (test subscriptions)
+RUSTORE_IS_SANDBOX = os.getenv("RUSTORE_IS_SANDBOX", "1")

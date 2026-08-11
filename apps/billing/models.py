@@ -39,6 +39,13 @@ class Tariff(models.Model):
     payment_object = models.CharField("Предмет расчёта", max_length=32, default="service")
     payment_method = models.CharField("Способ расчёта", max_length=32, default="full_payment")
     sort_order = models.PositiveIntegerField("Порядок", default=0)
+    rustore_product_id = models.SlugField(
+        "RuStore productId",
+        max_length=80,
+        blank=True,
+        default="",
+        help_text="Код подписки в RuStore Console (например otter_month). Пусто = не продаётся в RuStore.",
+    )
     is_active = models.BooleanField("Активен", default=True)
     created_at = models.DateTimeField("Создано", auto_now_add=True)
     updated_at = models.DateTimeField("Обновлено", auto_now=True)
@@ -61,6 +68,11 @@ class Subscription(models.Model):
         CANCELLED = "cancelled", "Отменена"
         EXPIRED = "expired", "Истекла"
 
+    class Provider(models.TextChoices):
+        NONE = "", "—"
+        ROBOKASSA = "robokassa", "Robokassa"
+        RUSTORE = "rustore", "RuStore"
+
     user = models.OneToOneField(
         settings.AUTH_USER_MODEL,
         on_delete=models.CASCADE,
@@ -81,6 +93,14 @@ class Subscription(models.Model):
         choices=Status.choices,
         default=Status.NONE,
     )
+    provider = models.CharField(
+        "Провайдер оплаты",
+        max_length=20,
+        choices=Provider.choices,
+        blank=True,
+        default=Provider.NONE,
+        help_text="Откуда активирован текущий платный премиум. Промо может быть без провайдера.",
+    )
     promo_until = models.DateTimeField("Промо до", blank=True, null=True)
     premium_until = models.DateTimeField("Премиум до", blank=True, null=True)
     recurring_enabled = models.BooleanField("Автосписание включено", default=False)
@@ -89,6 +109,21 @@ class Subscription(models.Model):
         blank=True,
         null=True,
         help_text="Нужен для дочерних recurring-списаний.",
+    )
+    rustore_purchase_id = models.CharField(
+        "RuStore purchaseId",
+        max_length=64,
+        blank=True,
+        default="",
+        db_index=True,
+        help_text="UUID покупки RuStore Pay SDK.",
+    )
+    rustore_order_id = models.CharField("RuStore orderId", max_length=128, blank=True, default="")
+    rustore_package_name = models.CharField(
+        "RuStore packageName",
+        max_length=255,
+        blank=True,
+        default="",
     )
     cancelled_at = models.DateTimeField("Отменено", blank=True, null=True)
     created_at = models.DateTimeField("Создано", auto_now_add=True)
@@ -160,7 +195,12 @@ class Payment(models.Model):
 
     class Channel(models.TextChoices):
         WEB = "web", "Web / Desktop"
-        MOBILE_SDK = "mobile_sdk", "Mobile SDK"
+        MOBILE_SDK = "mobile_sdk", "Mobile SDK (Robokassa)"
+        RUSTORE = "rustore", "RuStore (Android)"
+
+    class Provider(models.TextChoices):
+        ROBOKASSA = "robokassa", "Robokassa"
+        RUSTORE = "rustore", "RuStore"
 
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -195,9 +235,24 @@ class Payment(models.Model):
         choices=Channel.choices,
         default=Channel.WEB,
     )
+    provider = models.CharField(
+        "Провайдер",
+        max_length=20,
+        choices=Provider.choices,
+        default=Provider.ROBOKASSA,
+        db_index=True,
+    )
+    rustore_purchase_id = models.CharField(
+        "RuStore purchaseId",
+        max_length=64,
+        blank=True,
+        default="",
+        db_index=True,
+    )
+    rustore_order_id = models.CharField("RuStore orderId", max_length=128, blank=True, default="")
     description = models.CharField("Описание", max_length=255, blank=True, default="")
     checkout_url = models.TextField("Checkout URL", blank=True, default="")
-    raw_result = models.JSONField("Ответ Robokassa", default=dict, blank=True)
+    raw_result = models.JSONField("Ответ провайдера", default=dict, blank=True)
     paid_at = models.DateTimeField("Оплачено", blank=True, null=True)
     created_at = models.DateTimeField("Создано", auto_now_add=True)
     updated_at = models.DateTimeField("Обновлено", auto_now=True)

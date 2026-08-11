@@ -15,6 +15,7 @@ class TariffSerializer(serializers.ModelSerializer):
             "duration_days",
             "promo_days",
             "is_recurring",
+            "rustore_product_id",
             "sort_order",
         )
 
@@ -27,6 +28,7 @@ class SubscriptionSerializer(serializers.ModelSerializer):
         model = Subscription
         fields = (
             "status",
+            "provider",
             "tariff",
             "promo_until",
             "premium_until",
@@ -65,6 +67,8 @@ class PaymentSerializer(serializers.ModelSerializer):
             "kind",
             "status",
             "channel",
+            "provider",
+            "rustore_purchase_id",
             "checkout_url",
             "paid_at",
             "created_at",
@@ -91,3 +95,17 @@ class MobileCheckoutResponseSerializer(serializers.Serializer):
     provider = serializers.CharField()
     payment = PaymentSerializer()
     sdk = RobokassaSdkParamsSerializer()
+
+
+class RuStoreVerifySerializer(serializers.Serializer):
+    productId = serializers.CharField(max_length=80)
+    purchaseId = serializers.CharField(max_length=64)
+    orderId = serializers.CharField(required=False, allow_blank=True, default="")
+    packageName = serializers.CharField(required=False, allow_blank=True, default="")
+
+
+class RuStoreRestoreSerializer(serializers.Serializer):
+    productId = serializers.CharField(required=False, allow_blank=True, default="", max_length=80)
+    purchaseId = serializers.CharField(required=False, allow_blank=True, default="", max_length=64)
+    orderId = serializers.CharField(required=False, allow_blank=True, default="")
+    packageName = serializers.CharField(required=False, allow_blank=True, default="")

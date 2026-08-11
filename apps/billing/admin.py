@@ -13,13 +13,13 @@ class TariffAdmin(admin.ModelAdmin):
         "duration_days",
         "promo_days",
         "is_recurring",
+        "rustore_product_id",
         "is_active",
         "sort_order",
     )
     list_filter = ("is_active", "is_recurring", "currency")
-    search_fields = ("code", "title", "receipt_name")
+    search_fields = ("code", "title", "receipt_name", "rustore_product_id")
     # code задаётся вручную (monthly / yearly), не из русского title
-
 
 
 @admin.register(Subscription)
@@ -27,14 +27,16 @@ class SubscriptionAdmin(admin.ModelAdmin):
     list_display = (
         "user",
         "tariff",
+        "provider",
         "status",
         "promo_until",
         "premium_until",
         "recurring_enabled",
         "parent_invoice_id",
+        "rustore_purchase_id",
     )
-    list_filter = ("status", "recurring_enabled")
-    search_fields = ("user__email",)
+    list_filter = ("status", "provider", "recurring_enabled")
+    search_fields = ("user__email", "rustore_purchase_id")
     raw_id_fields = ("user", "tariff")
 
 
@@ -52,14 +54,16 @@ class PaymentAdmin(admin.ModelAdmin):
         "invoice_id",
         "user",
         "tariff",
+        "provider",
         "amount",
         "kind",
         "channel",
         "status",
+        "rustore_purchase_id",
         "paid_at",
         "created_at",
     )
-    list_filter = ("status", "kind", "channel")
-    search_fields = ("invoice_id", "user__email")
+    list_filter = ("status", "kind", "channel", "provider")
+    search_fields = ("invoice_id", "user__email", "rustore_purchase_id")
     raw_id_fields = ("user", "tariff")
     readonly_fields = ("checkout_url", "raw_result", "created_at", "updated_at")

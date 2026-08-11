@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import timedelta
 from decimal import Decimal
 
@@ -9,13 +10,36 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from . import robokassa
+from . import robokassa, rustore
 from .models import Payment, RecurringConsent, Subscription, Tariff
+
+logger = logging.getLogger(__name__)
+
+
+class BillingConflictError(Exception):
+    """Business rule conflict (e.g. already has active premium)."""
+
+    def __init__(self, code: str, message: str):
+        self.code = code
+        super().__init__(message)
 
 
 def get_or_create_subscription(user) -> Subscription:
     sub, _ = Subscription.objects.get_or_create(user=user)
     return sub
+
+
+def user_has_active_premium(user) -> bool:
+    """True if backend currently grants premium (any provider / trial)."""
+    return get_or_create_subscription(user).is_premium_now
+
+
+def resolve_tariff_by_rustore_product(product_id: str) -> Tariff | None:
+    return (
+        Tariff.objects.filter(is_active=True, rustore_product_id=product_id)
+        .exclude(rustore_product_id="")
+        .first()
+    )
 
 
 def sync_app_settings_premium(user, *, is_premium: bool, premium_until=None, activated_at=None):
@@ -216,14 +240,17 @@ def create_mobile_sdk_payment(
 @transaction.atomic
 def apply_successful_payment(payment: Payment, raw: dict | None = None) -> Subscription:
     now = timezone.now()
-    if payment.status == Payment.Status.PAID:
-        return get_or_create_subscription(payment.user)
+    already_paid = payment.status == Payment.Status.PAID
 
-    payment.status = Payment.Status.PAID
-    payment.paid_at = now
-    if raw is not None:
+    if not already_paid:
+        payment.status = Payment.Status.PAID
+        payment.paid_at = now
+        if raw is not None:
+            payment.raw_result = raw
+        payment.save(update_fields=["status", "paid_at", "raw_result", "updated_at"])
+    elif raw is not None:
         payment.raw_result = raw
-    payment.save(update_fields=["status", "paid_at", "raw_result", "updated_at"])
+        payment.save(update_fields=["raw_result", "updated_at"])
 
     tariff = payment.tariff
     sub = get_or_create_subscription(payment.user)
@@ -232,18 +259,34 @@ def apply_successful_payment(payment: Payment, raw: dict | None = None) -> Subsc
     sub.cancelled_at = None
     sub.promo_until = None
 
-    if payment.kind in {Payment.Kind.INITIAL, Payment.Kind.ONE_TIME} and tariff.is_recurring:
-        sub.parent_invoice_id = payment.invoice_id
-        # Автосписание только если Robokassa recurring реально включён.
-        sub.recurring_enabled = bool(robokassa.recurring_enabled())
-
-    if tariff.duration_days == 0:
-        sub.premium_until = None
+    if payment.provider == Payment.Provider.RUSTORE:
+        sub.provider = Subscription.Provider.RUSTORE
+        sub.parent_invoice_id = None
+        raw_body = payment.raw_result or {}
+        sub.recurring_enabled = bool(raw_body.get("autoRenewing", True))
+        sub.rustore_purchase_id = payment.rustore_purchase_id or ""
+        sub.rustore_order_id = payment.rustore_order_id or ""
+        sub.rustore_package_name = raw_body.get("packageName") or sub.rustore_package_name or ""
+        if raw_body.get("expiryTimeMillis"):
+            sub.premium_until = rustore.millis_to_datetime(raw_body.get("expiryTimeMillis"))
+        elif tariff.duration_days == 0:
+            sub.premium_until = None
+        else:
+            sub.premium_until = now + timedelta(days=tariff.duration_days)
     else:
-        base = now
-        if payment.kind == Payment.Kind.RECURRING and sub.premium_until and sub.premium_until > now:
-            base = sub.premium_until
-        sub.premium_until = base + timedelta(days=tariff.duration_days)
+        sub.provider = Subscription.Provider.ROBOKASSA
+        if payment.kind in {Payment.Kind.INITIAL, Payment.Kind.ONE_TIME} and tariff.is_recurring:
+            sub.parent_invoice_id = payment.invoice_id
+            # Автосписание только если Robokassa recurring реально включён.
+            sub.recurring_enabled = bool(robokassa.recurring_enabled())
+
+        if tariff.duration_days == 0:
+            sub.premium_until = None
+        else:
+            base = now
+            if payment.kind == Payment.Kind.RECURRING and sub.premium_until and sub.premium_until > now:
+                base = sub.premium_until
+            sub.premium_until = base + timedelta(days=tariff.duration_days)
 
     sub.save()
 
@@ -251,7 +294,7 @@ def apply_successful_payment(payment: Payment, raw: dict | None = None) -> Subsc
         payment.user,
         is_premium=True,
         premium_until=sub.premium_until,
-        activated_at=now,
+        activated_at=None if already_paid else now,
     )
     return sub
 
@@ -311,10 +354,217 @@ def create_recurring_charge(subscription: Subscription) -> Payment | None:
     return payment
 
 
+def _refresh_rustore_subscription(sub: Subscription) -> bool:
+    """Re-query RuStore and extend/expire. Returns True if still premium."""
+    if not sub.rustore_purchase_id or not sub.tariff or not sub.tariff.rustore_product_id:
+        return False
+    package = sub.rustore_package_name or rustore.package_name()
+    try:
+        body = rustore.get_subscription(
+            package_name=package,
+            product_id=sub.tariff.rustore_product_id,
+            purchase_id=sub.rustore_purchase_id,
+        )
+        rustore.assert_purchase_payable(body, expected_user_id=sub.user_id)
+    except (rustore.RuStoreVerificationError, rustore.RuStoreError) as exc:
+        logger.info("rustore.refresh_not_active user=%s err=%s", sub.user_id, exc)
+        return False
+
+    expiry = rustore.millis_to_datetime(body.get("expiryTimeMillis"))
+    sub.premium_until = expiry
+    sub.recurring_enabled = bool(body.get("autoRenewing"))
+    if body.get("orderId"):
+        sub.rustore_order_id = str(body.get("orderId"))
+    if sub.recurring_enabled:
+        sub.status = Subscription.Status.ACTIVE
+        sub.cancelled_at = None
+    else:
+        sub.status = Subscription.Status.CANCELLED
+        if not sub.cancelled_at:
+            sub.cancelled_at = timezone.now()
+    sub.provider = Subscription.Provider.RUSTORE
+    sub.save()
+    sync_app_settings_premium(
+        sub.user,
+        is_premium=True,
+        premium_until=sub.premium_until,
+        activated_at=None,
+    )
+    return True
+
+
+@transaction.atomic
+def verify_rustore_purchase(
+    *,
+    user,
+    product_id: str,
+    purchase_id: str,
+    order_id: str = "",
+    package_name: str = "",
+) -> tuple[str, Subscription, Payment]:
+    """
+    Android flow (no checkout URL):
+    Flutter Pay SDK purchase → backend verifies with RuStore → activate premium.
+    Same outcome as Robokassa ResultURL success.
+    """
+    if not rustore.is_configured():
+        raise rustore.RuStoreError("RuStore ещё не настроена на сервере (проверьте .env).")
+
+    product_id = (product_id or "").strip()
+    purchase_id = (purchase_id or "").strip()
+    order_id = (order_id or "").strip()
+    package = (package_name or "").strip() or rustore.package_name()
+
+    if not product_id or not purchase_id:
+        raise BillingConflictError("INVALID_PRODUCT", "productId и purchaseId обязательны.")
+
+    expected_package = rustore.package_name()
+    if expected_package and package != expected_package:
+        raise BillingConflictError("VERIFICATION_FAILED", "Неверный packageName.")
+
+    tariff = resolve_tariff_by_rustore_product(product_id)
+    if not tariff:
+        raise BillingConflictError("INVALID_PRODUCT", f"Неизвестный RuStore productId: {product_id}")
+
+    # Idempotent: same purchase already paid for this user.
+    existing = (
+        Payment.objects.filter(
+            provider=Payment.Provider.RUSTORE,
+            rustore_purchase_id=purchase_id,
+            status=Payment.Status.PAID,
+        )
+        .select_related("user")
+        .first()
+    )
+    if existing and existing.user_id != user.id:
+        raise BillingConflictError("VERIFICATION_FAILED", "Покупка уже привязана к другому аккаунту.")
+
+    sub = get_or_create_subscription(user)
+    if sub.is_premium_now and sub.status in {
+        Subscription.Status.ACTIVE,
+        Subscription.Status.CANCELLED,
+        Subscription.Status.TRIAL,
+    }:
+        same_rustore = (
+            sub.provider == Subscription.Provider.RUSTORE
+            and sub.rustore_purchase_id
+            and sub.rustore_purchase_id == purchase_id
+        )
+        if not same_rustore and not (existing and existing.user_id == user.id):
+            raise BillingConflictError(
+                "ACTIVE_SUBSCRIPTION_EXISTS",
+                "У пользователя уже есть активная подписка.",
+            )
+
+    body = rustore.get_subscription(
+        package_name=package,
+        product_id=product_id,
+        purchase_id=purchase_id,
+    )
+    rustore.assert_purchase_payable(body, expected_user_id=user.id)
+
+    if body.get("orderId") and not order_id:
+        order_id = str(body.get("orderId"))
+
+    raw_result = {
+        **body,
+        "packageName": package,
+        "productId": product_id,
+        "purchaseId": purchase_id,
+    }
+
+    if existing and existing.user_id == user.id:
+        existing.rustore_order_id = order_id or existing.rustore_order_id
+        existing.tariff = tariff
+        existing.raw_result = raw_result
+        existing.save(update_fields=["rustore_order_id", "tariff", "raw_result", "updated_at"])
+        sub = apply_successful_payment(existing, raw=raw_result)
+        return "SUBSCRIPTION_RESTORED", sub, existing
+
+    invoice_id = _next_invoice_id()
+    payment = Payment.objects.create(
+        user=user,
+        tariff=tariff,
+        invoice_id=invoice_id,
+        amount=Decimal(tariff.price),
+        currency=tariff.currency,
+        kind=Payment.Kind.INITIAL if tariff.is_recurring else Payment.Kind.ONE_TIME,
+        status=Payment.Status.PENDING,
+        channel=Payment.Channel.RUSTORE,
+        provider=Payment.Provider.RUSTORE,
+        rustore_purchase_id=purchase_id,
+        rustore_order_id=order_id,
+        description=f"Otter Premium (RuStore): {tariff.title}",
+        raw_result=raw_result,
+    )
+
+    sub = apply_successful_payment(payment, raw=payment.raw_result)
+
+    if body.get("acknowledgementState") in (0, "0"):
+        rustore.acknowledge_subscription(
+            package_name=package,
+            product_id=product_id,
+            purchase_id=purchase_id,
+        )
+
+    return "SUBSCRIPTION_CREATED", sub, payment
+
+
+@transaction.atomic
+def restore_rustore_purchase(
+    *,
+    user,
+    product_id: str = "",
+    purchase_id: str = "",
+    order_id: str = "",
+    package_name: str = "",
+) -> tuple[str, Subscription, Payment | None]:
+    """Re-verify RuStore purchase and refresh premium dates."""
+    sub = get_or_create_subscription(user)
+    product_id = (product_id or "").strip() or (sub.tariff.rustore_product_id if sub.tariff else "")
+    purchase_id = (purchase_id or "").strip() or (sub.rustore_purchase_id or "")
+    package_name = (package_name or "").strip() or sub.rustore_package_name or rustore.package_name()
+
+    if not purchase_id or not product_id:
+        raise BillingConflictError("PURCHASE_NOT_FOUND", "Нет данных покупки для restore.")
+
+    code, sub, payment = verify_rustore_purchase(
+        user=user,
+        product_id=product_id,
+        purchase_id=purchase_id,
+        order_id=order_id,
+        package_name=package_name,
+    )
+    if code == "SUBSCRIPTION_CREATED":
+        return "SUBSCRIPTION_RESTORED", sub, payment
+    return code, sub, payment
+
+
+def cancel_rustore_subscription(user, *, cancel_remote: bool = True) -> Subscription:
+    """
+    Turn off auto-renew. Premium stays until premium_until (same as Robokassa cancel).
+    Optionally calls RuStore cancel API when configured.
+    """
+    sub = get_or_create_subscription(user)
+    if sub.provider == Subscription.Provider.RUSTORE and cancel_remote and sub.rustore_purchase_id:
+        if rustore.is_configured() and rustore.app_id():
+            try:
+                rustore.cancel_remote_subscription(purchase_id=sub.rustore_purchase_id)
+            except rustore.RuStoreError:
+                # Local cancel still applied; store may keep renewing until user cancels in RuStore.
+                logger.exception("rustore.cancel_remote_failed user=%s", user.id)
+    return cancel_subscription(user)
+
+
 def refresh_expired_subscriptions() -> dict:
     """Промо/премиум истёк — обновляем статусы и инициируем recurring."""
     now = timezone.now()
-    stats = {"trial_ended": 0, "expired": 0, "recurring_queued": 0}
+    stats = {
+        "trial_ended": 0,
+        "expired": 0,
+        "recurring_queued": 0,
+        "rustore_refreshed": 0,
+    }
     days_before = int(getattr(settings, "ROBOKASSA_RECURRING_DAYS_BEFORE", 1))
 
     for sub in Subscription.objects.filter(status=Subscription.Status.TRIAL, promo_until__lte=now):
@@ -329,7 +579,21 @@ def refresh_expired_subscriptions() -> dict:
     ):
         if sub.premium_until is None:
             continue
-        if sub.recurring_enabled and sub.parent_invoice_id and sub.status == Subscription.Status.ACTIVE:
+        # RuStore renews on store side — re-verify before expiring.
+        if (
+            sub.provider == Subscription.Provider.RUSTORE
+            and sub.rustore_purchase_id
+            and sub.status == Subscription.Status.ACTIVE
+        ):
+            if _refresh_rustore_subscription(sub):
+                stats["rustore_refreshed"] += 1
+                continue
+        if (
+            sub.provider != Subscription.Provider.RUSTORE
+            and sub.recurring_enabled
+            and sub.parent_invoice_id
+            and sub.status == Subscription.Status.ACTIVE
+        ):
             payment = create_recurring_charge(sub)
             if payment:
                 stats["recurring_queued"] += 1
@@ -338,6 +602,7 @@ def refresh_expired_subscriptions() -> dict:
         sub.save(update_fields=["status", "updated_at"])
         sync_app_settings_premium(sub.user, is_premium=False, premium_until=sub.premium_until)
         stats["expired"] += 1
+        logger.info("subscription.expired user=%s provider=%s", sub.user_id, sub.provider)
 
     horizon = now + timedelta(days=days_before)
     for sub in Subscription.objects.filter(
@@ -346,7 +611,7 @@ def refresh_expired_subscriptions() -> dict:
         parent_invoice_id__isnull=False,
         premium_until__lte=horizon,
         premium_until__gt=now,
-    ):
+    ).exclude(provider=Subscription.Provider.RUSTORE):
         exists = Payment.objects.filter(
             user=sub.user,
             kind=Payment.Kind.RECURRING,
