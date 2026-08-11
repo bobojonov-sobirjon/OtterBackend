@@ -1,5 +1,6 @@
 from datetime import datetime
 
+from django.conf import settings
 from django.db.models import Prefetch, Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -1046,7 +1047,11 @@ class WindowsAppDownloadAPIView(APIView):
         settings_obj = ApplicationSettings.load()
         download_url = None
         if settings_obj.windows_installer:
+            # Absolute URL from current request scheme. Behind SSL-terminating
+            # proxy this needs SECURE_PROXY_SSL_HEADER; still force https in prod.
             download_url = request.build_absolute_uri(settings_obj.windows_installer.url)
+            if not settings.DEBUG and download_url.startswith("http://"):
+                download_url = "https://" + download_url[len("http://") :]
         return Response(
             {
                 "version": settings_obj.windows_version,

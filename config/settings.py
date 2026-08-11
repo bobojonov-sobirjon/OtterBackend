@@ -310,6 +310,11 @@ CORS_ALLOW_HEADERS = [
 
 CSRF_TRUSTED_ORIGINS = CORS_ALLOWED_ORIGINS.copy()
 
+# Behind nginx/HTTPS terminator Django often sees plain HTTP.
+# Trust X-Forwarded-Proto so request.is_secure() / build_absolute_uri() use https.
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+USE_X_FORWARDED_HOST = True
+
 # =============================================================================
 # API DOCUMENTATION (DRF Spectacular)
 # =============================================================================
