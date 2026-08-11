@@ -988,11 +988,21 @@ class HelpCenterAPIView(APIView):
             )
         return Response(FAQEntrySerializer(items, many=True).data, status=200)
 
-    @extend_schema(tags=["Центр помощи"], summary="Отправить сообщение в поддержку")
+    @extend_schema(
+        tags=["Центр помощи"],
+        summary="Отправить сообщение в поддержку",
+        description=(
+            "Сохраняет обращение в БД и отправляет письмо на SUPPORT_EMAIL "
+            "(по умолчанию nab1985nab@gmail.com)."
+        ),
+    )
     def post(self, request):
+        from .emails import send_help_request_email
+
         serializer = HelpRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         ticket = serializer.save(user=request.user)
+        send_help_request_email(ticket, request=request)
         return Response(HelpRequestSerializer(ticket).data, status=201)
 
 

@@ -2,13 +2,14 @@ from datetime import timedelta
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
 from .models import (
     FAQEntry,
     FCMDevice,
+    HelpRequest,
     MatrixBlockSetting,
     NotificationDelivery,
     Task,
@@ -199,6 +200,27 @@ class PlannerBacklogTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(len(response.data), 1)
         self.assertEqual(response.data[0]["question"], "Как оплатить?")
+
+    @override_settings(
+        EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+        SUPPORT_EMAIL="nab1985nab@gmail.com",
+        DEFAULT_FROM_EMAIL="no-reply@ottertime.ru",
+    )
+    def test_help_request_sends_support_email(self):
+        """POST /help/ сохраняет тикет и шлёт письмо на SUPPORT_EMAIL."""
+        from django.core import mail
+
+        response = self.client.post(
+            "/api/v1/help/",
+            {"message": "Не работает напоминание"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(HelpRequest.objects.filter(user=self.user).count(), 1)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, ["nab1985nab@gmail.com"])
+        self.assertIn("Не работает напоминание", mail.outbox[0].body)
+        self.assertIn(self.user.email, mail.outbox[0].body)
 
     @patch("apps.planner.notifications.messaging.send", return_value="message-1")
     @patch("apps.planner.notifications.get_firebase_app", return_value=object())
