@@ -70,8 +70,10 @@ def _default_sound(key: str, category: str) -> Sound | None:
     return Sound.objects.filter(key=key, category=category, is_active=True).first()
 
 
-def get_or_create_user_settings(user):
-    """Создает дефолтные настройки приложения, если их еще нет у пользователя."""
+def get_or_create_user_settings(user, *, sync_premium: bool = True):
+    """Создает дефолтные настройки + опционально синхронизирует Premium."""
+    from apps.billing.services import sync_premium_flags_from_subscription
+
     settings_obj, _ = AppSettings.objects.get_or_create(
         user=user,
         defaults={
@@ -81,7 +83,29 @@ def get_or_create_user_settings(user):
             "completion_sound": _default_sound("default", Sound.Category.COMPLETION),
         },
     )
+    if sync_premium:
+        sync_premium_flags_from_subscription(user)
+        settings_obj.refresh_from_db()
     return settings_obj
+
+
+def premium_required_response():
+    return Response(
+        {
+            "detail": "Доступно только с Premium.",
+            "code": "PREMIUM_REQUIRED",
+        },
+        status=403,
+    )
+
+
+def ensure_user_premium(user):
+    """Return error Response if user has no active Premium, else None."""
+    from apps.billing.services import user_has_active_premium
+
+    if user_has_active_premium(user):
+        return None
+    return premium_required_response()
 
 
 def get_or_create_pomodoro_settings(user):
@@ -117,6 +141,87 @@ def ensure_default_matrix_settings(user):
         )
 
 
+_IMAGE_EXTENSIONS = {
+    ".jpg",
+    ".jpeg",
+    ".png",
+    ".gif",
+    ".webp",
+    ".bmp",
+    ".tif",
+    ".tiff",
+    ".heic",
+    ".heif",
+}
+
+
+def _file_extension(name: str) -> str:
+    lower = (name or "").lower()
+    if "." not in lower:
+        return ""
+    return "." + lower.rsplit(".", 1)[-1]
+
+
+def _is_probably_image(upload) -> bool:
+    """True if upload looks like an image (safe for Task.image ImageField)."""
+    ctype = (getattr(upload, "content_type", "") or "").lower()
+    if ctype.startswith("image/"):
+        return True
+    return _file_extension(getattr(upload, "name", "") or "") in _IMAGE_EXTENSIONS
+
+
+def _collect_pending_attachments(request) -> list:
+    """
+    Gather non-image uploads from multipart create/update.
+
+    Clients often send Excel/PDF as `image` in one request with the task.
+    ImageField rejects those and the whole task create fails — move them
+    to TaskAttachment instead.
+    """
+    pending: list = []
+    for field_name in ("files", "file", "attachment"):
+        pending.extend(request.FILES.getlist(field_name))
+
+    image_upload = request.FILES.get("image")
+    if image_upload and not _is_probably_image(image_upload):
+        pending.append(image_upload)
+    return pending
+
+
+def _multipart_data_without_non_image(request, drop_image: bool):
+    """Copy request.data and drop `image` when it was reclassified as attachment."""
+    data = request.data
+    if not drop_image:
+        return data
+    if hasattr(data, "copy"):
+        mutable = data.copy()
+        mutable.pop("image", None)
+        return mutable
+    if isinstance(data, dict):
+        return {k: v for k, v in data.items() if k != "image"}
+    return data
+
+
+def _create_attachments_for_task(task, uploads) -> list:
+    created = []
+    seen = set()
+    for upload in uploads:
+        upload_id = id(upload)
+        if upload_id in seen:
+            continue
+        seen.add(upload_id)
+        created.append(
+            TaskAttachment.objects.create(
+                task=task,
+                file=upload,
+                original_name=getattr(upload, "name", "") or "",
+                content_type=getattr(upload, "content_type", "") or "",
+                size=int(getattr(upload, "size", 0) or 0),
+            )
+        )
+    return created
+
+
 @extend_schema_view(
     list=extend_schema(
         tags=["Задачи"],
@@ -133,7 +238,9 @@ def ensure_default_matrix_settings(user):
         summary="Создание задачи",
         description=(
             "Создаёт задачу. `is_all_day=true` — дата без времени (верхний блок календаря). "
-            "Повтор: `repeat_unit` + `repeat_interval`. Вложения — отдельным API."
+            "Повтор: `repeat_unit` + `repeat_interval`. "
+            "Картинка — поле `image`. Excel/PDF и др. файлы — `files`/`file`/`attachment` "
+            "или тоже `image` (тогда сохраняются как вложение, задача не падает)."
         ),
     ),
     update=extend_schema(tags=["Задачи"], summary="Полное обновление задачи"),
@@ -199,14 +306,49 @@ class TaskViewSet(viewsets.ModelViewSet):
         serializer.save()
         reassign_matrix_tasks(self.request.user)
 
+    def create(self, request, *args, **kwargs):
+        """Create task; non-image uploads (xlsx/pdf/…) become TaskAttachment."""
+        image_upload = request.FILES.get("image")
+        drop_image = bool(image_upload and not _is_probably_image(image_upload))
+        pending = _collect_pending_attachments(request)
+        data = _multipart_data_without_non_image(request, drop_image=drop_image)
+        serializer = self.get_serializer(data=data)
+        serializer.is_valid(raise_exception=True)
+        self.perform_create(serializer)
+        task = serializer.instance
+        if pending:
+            _create_attachments_for_task(task, pending)
+            task = (
+                Task.objects.filter(pk=task.pk)
+                .prefetch_related("attachments")
+                .first()
+            )
+        return Response(
+            TaskSerializer(
+                task, context={"request": request, "now": timezone.localtime()}
+            ).data,
+            status=201,
+        )
+
     def update(self, request, *args, **kwargs):
         """PATCH/PUT: if completing a recurring task, include nested next_task."""
         partial = kwargs.pop("partial", False)
         instance = self.get_object()
-        serializer = self.get_serializer(instance, data=request.data, partial=partial)
+        image_upload = request.FILES.get("image")
+        drop_image = bool(image_upload and not _is_probably_image(image_upload))
+        pending = _collect_pending_attachments(request)
+        data = _multipart_data_without_non_image(request, drop_image=drop_image)
+        serializer = self.get_serializer(instance, data=data, partial=partial)
         serializer.is_valid(raise_exception=True)
         self.perform_update(serializer)
         task = serializer.instance
+        if pending:
+            _create_attachments_for_task(task, pending)
+            task = (
+                Task.objects.filter(pk=task.pk)
+                .prefetch_related("attachments")
+                .first()
+            )
         completing = "is_completed" in request.data and str(
             request.data.get("is_completed")
         ).lower() in {"1", "true", "yes"}
@@ -412,6 +554,9 @@ class CalendarAPIView(APIView):
         ],
     )
     def get(self, request):
+        denied = ensure_user_premium(request.user)
+        if denied:
+            return denied
         activate_user_timezone(request.user)
         view_mode = request.query_params.get("view", "day")
         date_str = request.query_params.get("date")
@@ -460,6 +605,9 @@ class MatrixAPIView(APIView):
         ),
     )
     def get(self, request):
+        denied = ensure_user_premium(request.user)
+        if denied:
+            return denied
         activate_user_timezone(request.user)
         ensure_default_matrix_settings(request.user)
         reassign_matrix_tasks(request.user)
@@ -493,6 +641,9 @@ class MatrixBlockSettingsAPIView(APIView):
 
     @extend_schema(tags=["Матрица Эйзенхауэра"], summary="Получить настройки блоков матрицы")
     def get(self, request):
+        denied = ensure_user_premium(request.user)
+        if denied:
+            return denied
         ensure_default_matrix_settings(request.user)
         items = MatrixBlockSetting.objects.filter(user=request.user).order_by("id")
         return Response(MatrixBlockSettingSerializer(items, many=True).data, status=200)
@@ -507,6 +658,9 @@ class MatrixBlockSettingsAPIView(APIView):
         ),
     )
     def patch(self, request):
+        denied = ensure_user_premium(request.user)
+        if denied:
+            return denied
         ensure_default_matrix_settings(request.user)
         block = request.data.get("block")
         if not block:
@@ -910,6 +1064,9 @@ class PomodoroSettingsAPIView(APIView):
 
     @extend_schema(tags=["Помодоро"], summary="Получить настройки помодоро")
     def get(self, request):
+        denied = ensure_user_premium(request.user)
+        if denied:
+            return denied
         settings_obj = get_or_create_pomodoro_settings(request.user)
         return Response(
             PomodoroSettingsSerializer(settings_obj, context={"request": request}).data,
@@ -918,6 +1075,9 @@ class PomodoroSettingsAPIView(APIView):
 
     @extend_schema(tags=["Помодоро"], summary="Обновить настройки помодоро")
     def patch(self, request):
+        denied = ensure_user_premium(request.user)
+        if denied:
+            return denied
         settings_obj = get_or_create_pomodoro_settings(request.user)
         serializer = PomodoroSettingsSerializer(
             settings_obj, data=request.data, partial=True, context={"request": request}
@@ -932,11 +1092,17 @@ class PomodoroSessionAPIView(APIView):
 
     @extend_schema(tags=["Помодоро"], summary="Список сессий помодоро")
     def get(self, request):
+        denied = ensure_user_premium(request.user)
+        if denied:
+            return denied
         sessions = PomodoroSession.objects.filter(user=request.user).select_related("task")
         return Response(PomodoroSessionSerializer(sessions, many=True).data, status=200)
 
     @extend_schema(tags=["Помодоро"], summary="Создать сессию помодоро")
     def post(self, request):
+        denied = ensure_user_premium(request.user)
+        if denied:
+            return denied
         serializer = PomodoroSessionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         session = serializer.save(user=request.user)
@@ -948,6 +1114,9 @@ class PomodoroSessionStateAPIView(APIView):
 
     @extend_schema(tags=["Помодоро"], summary="Изменить состояние сессии")
     def post(self, request, session_id: int):
+        denied = ensure_user_premium(request.user)
+        if denied:
+            return denied
         session = get_object_or_404(PomodoroSession, id=session_id, user=request.user)
         serializer = PomodoroStateUpdateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)

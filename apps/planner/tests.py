@@ -334,6 +334,30 @@ class PlannerBacklogTests(TestCase):
         names = {item["original_name"] for item in response.data["attachments"]}
         self.assertEqual(names, {"a.txt", "b.txt"})
 
+    def test_create_task_with_xlsx_as_image_field(self):
+        """Excel sent as `image` must not fail create — becomes attachment."""
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        from .models import TaskAttachment
+
+        xlsx = SimpleUploadedFile(
+            "costs.xlsx",
+            b"PK\x03\x04fake-xlsx",
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        response = self.client.post(
+            "/api/v1/tasks/",
+            {"title": "Excel vazifa", "image": xlsx},
+            format="multipart",
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data["title"], "Excel vazifa")
+        self.assertFalse(response.data.get("image"))
+        self.assertEqual(len(response.data["attachments"]), 1)
+        self.assertEqual(response.data["attachments"][0]["original_name"], "costs.xlsx")
+        task_id = response.data["id"]
+        self.assertEqual(TaskAttachment.objects.filter(task_id=task_id).count(), 1)
+
     def test_public_windows_and_mobile_app_apis(self):
         """GET /api/app/windows and /api/app/mobile are public and admin-driven."""
         from django.core.files.uploadedfile import SimpleUploadedFile

@@ -34,6 +34,44 @@ def user_has_active_premium(user) -> bool:
     return get_or_create_subscription(user).is_premium_now
 
 
+def revoke_premium(user) -> Subscription:
+    """
+    Hard-disable Premium for tests / admin.
+    Status → expired, dates cleared, AppSettings synced to is_premium=False.
+    """
+    sub = get_or_create_subscription(user)
+    sub.status = Subscription.Status.EXPIRED
+    sub.promo_until = None
+    sub.premium_until = None
+    sub.recurring_enabled = False
+    sub.cancelled_at = timezone.now()
+    sub.save(
+        update_fields=[
+            "status",
+            "promo_until",
+            "premium_until",
+            "recurring_enabled",
+            "cancelled_at",
+            "updated_at",
+        ]
+    )
+    sync_app_settings_premium(user, is_premium=False, premium_until=None)
+    logger.info("premium.revoked user=%s", getattr(user, "id", None))
+    return sub
+
+
+def sync_premium_flags_from_subscription(user) -> bool:
+    """Keep AppSettings.is_premium in sync with Subscription.is_premium_now."""
+    sub = get_or_create_subscription(user)
+    desired = sub.is_premium_now
+    sync_app_settings_premium(
+        user,
+        is_premium=desired,
+        premium_until=sub.premium_until if desired else None,
+    )
+    return desired
+
+
 def resolve_tariff_by_rustore_product(product_id: str) -> Tariff | None:
     return (
         Tariff.objects.filter(is_active=True, rustore_product_id=product_id)
@@ -45,7 +83,7 @@ def resolve_tariff_by_rustore_product(product_id: str) -> Tariff | None:
 def sync_app_settings_premium(user, *, is_premium: bool, premium_until=None, activated_at=None):
     from apps.planner.views import get_or_create_user_settings
 
-    settings_obj = get_or_create_user_settings(user)
+    settings_obj = get_or_create_user_settings(user, sync_premium=False)
     settings_obj.is_premium = is_premium
     update_fields = ["is_premium"]
     if activated_at is not None:

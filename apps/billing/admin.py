@@ -1,6 +1,7 @@
-from django.contrib import admin
+from django.contrib import admin, messages
 
 from .models import Payment, RecurringConsent, Subscription, Tariff
+from .services import revoke_premium, sync_premium_flags_from_subscription
 
 
 @admin.register(Tariff)
@@ -38,6 +39,28 @@ class SubscriptionAdmin(admin.ModelAdmin):
     list_filter = ("status", "provider", "recurring_enabled")
     search_fields = ("user__email", "rustore_purchase_id")
     raw_id_fields = ("user", "tariff")
+    actions = ("action_revoke_premium",)
+
+    @admin.action(description="Отключить Premium (очистить даты + синхронизировать настройки)")
+    def action_revoke_premium(self, request, queryset):
+        count = 0
+        for sub in queryset.select_related("user"):
+            revoke_premium(sub.user)
+            count += 1
+        self.message_user(
+            request,
+            f"Premium отключён у {count} подписок. Пользователь должен обновить приложение / перелогиниться.",
+            level=messages.SUCCESS,
+        )
+
+    def save_model(self, request, obj, form, change):
+        # Admin: status «Нет» / «Истекла» → сразу без Premium.
+        if obj.status in {Subscription.Status.NONE, Subscription.Status.EXPIRED}:
+            obj.promo_until = None
+            obj.premium_until = None
+            obj.recurring_enabled = False
+        super().save_model(request, obj, form, change)
+        sync_premium_flags_from_subscription(obj.user)
 
 
 @admin.register(RecurringConsent)
