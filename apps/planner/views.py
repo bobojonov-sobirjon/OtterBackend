@@ -293,6 +293,14 @@ class TaskViewSet(viewsets.ModelViewSet):
             queryset = queryset.filter(matrix_block=matrix_block)
         return queryset
 
+    def list(self, request, *args, **kwargs):
+        # Matrix UI often loads tasks via ?matrix_block=… — Premium only.
+        if request.query_params.get("matrix_block"):
+            denied = ensure_user_premium(request.user)
+            if denied:
+                return denied
+        return super().list(request, *args, **kwargs)
+
     def get_serializer_context(self):
         ctx = super().get_serializer_context()
         ctx["now"] = timezone.localtime()
@@ -306,8 +314,25 @@ class TaskViewSet(viewsets.ModelViewSet):
         serializer.save()
         reassign_matrix_tasks(self.request.user)
 
+    @staticmethod
+    def _request_sets_matrix(request) -> bool:
+        """True when client explicitly assigns matrix_block (Premium feature)."""
+        data = getattr(request, "data", None)
+        if data is None:
+            return False
+        if hasattr(data, "get"):
+            return "matrix_block" in data
+        try:
+            return "matrix_block" in data
+        except TypeError:
+            return False
+
     def create(self, request, *args, **kwargs):
         """Create task; non-image uploads (xlsx/pdf/…) become TaskAttachment."""
+        if self._request_sets_matrix(request):
+            denied = ensure_user_premium(request.user)
+            if denied:
+                return denied
         image_upload = request.FILES.get("image")
         drop_image = bool(image_upload and not _is_probably_image(image_upload))
         pending = _collect_pending_attachments(request)
@@ -332,6 +357,10 @@ class TaskViewSet(viewsets.ModelViewSet):
 
     def update(self, request, *args, **kwargs):
         """PATCH/PUT: if completing a recurring task, include nested next_task."""
+        if self._request_sets_matrix(request):
+            denied = ensure_user_premium(request.user)
+            if denied:
+                return denied
         partial = kwargs.pop("partial", False)
         instance = self.get_object()
         image_upload = request.FILES.get("image")

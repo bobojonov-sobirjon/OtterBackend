@@ -15,6 +15,10 @@ from .models import Payment, RecurringConsent, Subscription, Tariff
 
 logger = logging.getLogger(__name__)
 
+# Sidebar tabs: free users must not get calendar/matrix/pomodoro in settings.
+FREE_BOTTOM_TABS = ["tasks", "settings"]
+PREMIUM_BOTTOM_TABS = ["tasks", "calendar", "matrix", "pomodoro", "settings"]
+
 
 class BillingConflictError(Exception):
     """Business rule conflict (e.g. already has active premium)."""
@@ -92,6 +96,13 @@ def sync_app_settings_premium(user, *, is_premium: bool, premium_until=None, act
     if hasattr(settings_obj, "premium_until"):
         settings_obj.premium_until = premium_until
         update_fields.append("premium_until")
+
+    # Web/Desktop read bottom_tabs for sidebar — strip premium sections when free.
+    desired_tabs = list(PREMIUM_BOTTOM_TABS if is_premium else FREE_BOTTOM_TABS)
+    if list(settings_obj.bottom_tabs or []) != desired_tabs:
+        settings_obj.bottom_tabs = desired_tabs
+        update_fields.append("bottom_tabs")
+
     settings_obj.save(update_fields=update_fields)
     return settings_obj
 
