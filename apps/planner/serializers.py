@@ -171,9 +171,12 @@ class TaskSerializer(serializers.ModelSerializer):
                 computed = anchor - timedelta(minutes=offset)
                 now = timezone.now()
                 if computed <= now:
-                    # Due already too close/past → don't fire instantly;
-                    # schedule alarm `offset` minutes from now (or now if 0).
-                    attrs["reminder_at"] = now + timedelta(minutes=offset)
+                    # Past/too-close deadline: never schedule "right now"
+                    # (offset=0 → now+0 caused instant push after create).
+                    if offset <= 0:
+                        attrs["reminder_at"] = None
+                    else:
+                        attrs["reminder_at"] = now + timedelta(minutes=offset)
                 else:
                     attrs["reminder_at"] = computed
         return attrs

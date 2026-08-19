@@ -167,6 +167,24 @@ class PlannerBacklogTests(TestCase):
         self.assertIsNone(task.reminder_delivered_at)
         self.assertGreater(task.reminder_at, timezone.now())
 
+    def test_past_due_with_offset_zero_does_not_schedule_instant_reminder(self):
+        """Дата без времени / прошедший срок + «в момент срока» не должен слать пуш сразу."""
+        past_due = timezone.now() - timedelta(days=1)
+        response = self.client.post(
+            "/api/v1/tasks/",
+            {
+                "title": "Без мгновенного пуша",
+                "due_at": past_due.isoformat(),
+                "is_all_day": True,
+                "reminder_offset_minutes": 0,
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertIsNone(response.data.get("reminder_at"))
+        task = Task.objects.get(id=response.data["id"])
+        self.assertIsNone(task.reminder_at)
+
     def test_device_registration_is_upsert(self):
         """Одинаковый device_id обновляет token, а не создаёт дубль."""
         payload = {
