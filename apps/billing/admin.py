@@ -32,11 +32,12 @@ class SubscriptionAdmin(admin.ModelAdmin):
         "status",
         "promo_until",
         "premium_until",
+        "promo_used",
         "recurring_enabled",
         "parent_invoice_id",
         "rustore_purchase_id",
     )
-    list_filter = ("status", "provider", "recurring_enabled")
+    list_filter = ("status", "provider", "recurring_enabled", "promo_used")
     search_fields = ("user__email", "rustore_purchase_id")
     raw_id_fields = ("user", "tariff")
     actions = ("action_revoke_premium",)

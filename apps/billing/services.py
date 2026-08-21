@@ -136,12 +136,14 @@ def record_consent(
 
 
 def start_promo(*, user, tariff: Tariff, consent: RecurringConsent | None = None) -> Subscription:
-    """Вариант 2: промо-период на нашей стороне, без списания."""
+    """Вариант 2: промо-период на нашей стороне, без списания. Один раз на аккаунт."""
     if tariff.promo_days <= 0:
         raise ValueError("У тарифа нет промо-периода.")
 
     now = timezone.now()
     sub = get_or_create_subscription(user)
+    if sub.promo_used:
+        raise ValueError("Пробный период уже был использован.")
     if sub.status in {Subscription.Status.TRIAL, Subscription.Status.ACTIVE} and sub.is_premium_now:
         raise ValueError("Подписка уже активна.")
 
@@ -149,6 +151,7 @@ def start_promo(*, user, tariff: Tariff, consent: RecurringConsent | None = None
     sub.status = Subscription.Status.TRIAL
     sub.promo_until = now + timedelta(days=tariff.promo_days)
     sub.premium_until = sub.promo_until
+    sub.promo_used = True
     sub.recurring_enabled = bool(tariff.is_recurring and consent is not None)
     sub.cancelled_at = None
     sub.save()

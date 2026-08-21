@@ -103,6 +103,11 @@ class Subscription(models.Model):
     )
     promo_until = models.DateTimeField("Промо до", blank=True, null=True)
     premium_until = models.DateTimeField("Премиум до", blank=True, null=True)
+    promo_used = models.BooleanField(
+        "Промо уже использовано",
+        default=False,
+        help_text="Один раз за аккаунт. После пробного периода повторно не выдаётся.",
+    )
     recurring_enabled = models.BooleanField("Автосписание включено", default=False)
     parent_invoice_id = models.PositiveBigIntegerField(
         "InvId материнского платежа",

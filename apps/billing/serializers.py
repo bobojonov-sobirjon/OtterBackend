@@ -23,6 +23,9 @@ class TariffSerializer(serializers.ModelSerializer):
 class SubscriptionSerializer(serializers.ModelSerializer):
     tariff = TariffSerializer(read_only=True)
     is_premium = serializers.SerializerMethodField()
+    trial_available = serializers.SerializerMethodField(
+        help_text="Можно ли ещё раз запустить пробный период (один раз на аккаунт)."
+    )
 
     class Meta:
         model = Subscription
@@ -32,6 +35,8 @@ class SubscriptionSerializer(serializers.ModelSerializer):
             "tariff",
             "promo_until",
             "premium_until",
+            "promo_used",
+            "trial_available",
             "recurring_enabled",
             "cancelled_at",
             "is_premium",
@@ -40,6 +45,13 @@ class SubscriptionSerializer(serializers.ModelSerializer):
 
     def get_is_premium(self, obj: Subscription) -> bool:
         return obj.is_premium_now
+
+    def get_trial_available(self, obj: Subscription) -> bool:
+        if obj.promo_used:
+            return False
+        if obj.is_premium_now:
+            return False
+        return True
 
 
 class PremiumCheckoutSerializer(serializers.Serializer):
