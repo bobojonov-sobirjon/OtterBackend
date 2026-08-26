@@ -232,7 +232,7 @@ def create_checkout_payment(
     offer_version: str = "",
     ip_address: str | None = None,
     user_agent: str = "",
-) -> Payment:
+) -> tuple[Payment, dict[str, str]]:
     payment, use_robokassa_recurring = _prepare_checkout_payment(
         user=user,
         tariff=tariff,
@@ -243,7 +243,7 @@ def create_checkout_payment(
         channel=Payment.Channel.WEB,
     )
     shp = None
-    checkout_url = robokassa.build_checkout_url(
+    checkout_params = robokassa.build_checkout_params(
         out_sum=payment.amount,
         invoice_id=payment.invoice_id,
         description=payment.description,
@@ -252,9 +252,9 @@ def create_checkout_payment(
         user_email=getattr(user, "email", None),
         shp=shp,
     )
-    payment.checkout_url = checkout_url
+    payment.checkout_url = robokassa.checkout_url_from_params(checkout_params)
     payment.save(update_fields=["checkout_url", "updated_at"])
-    return payment
+    return payment, checkout_params
 
 
 @transaction.atomic

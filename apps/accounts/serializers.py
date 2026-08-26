@@ -1,4 +1,4 @@
-from django.contrib.auth import authenticate, password_validation
+from django.contrib.auth import password_validation
 from rest_framework import serializers
 
 from .models import CustomUser
@@ -38,11 +38,14 @@ class LoginSerializer(serializers.Serializer):
     email = serializers.EmailField(label="Электронная почта")
     password = serializers.CharField(write_only=True, label="Пароль")
 
+    def validate_email(self, value: str) -> str:
+        return value.strip().lower()
+
     def validate(self, attrs):
-        email = attrs.get("email")
-        password = attrs.get("password")
-        user = authenticate(username=email, password=password)
-        if not user:
+        email = attrs.get("email") or ""
+        password = attrs.get("password") or ""
+        user = CustomUser.objects.filter(email__iexact=email).first()
+        if user is None or not user.check_password(password):
             raise serializers.ValidationError({"detail": "Неверный email или пароль"})
         if not user.is_active:
             raise serializers.ValidationError({"detail": "Пользователь заблокирован"})

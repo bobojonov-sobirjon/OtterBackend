@@ -486,6 +486,9 @@ PASSWORD_RESET_CODE_TTL_SECONDS = int(os.getenv("PASSWORD_RESET_CODE_TTL_SECONDS
 ROBOKASSA_MERCHANT_LOGIN = os.getenv("ROBOKASSA_MERCHANT_LOGIN", "ottertime")
 ROBOKASSA_PASSWORD1 = os.getenv("ROBOKASSA_PASSWORD1", "")
 ROBOKASSA_PASSWORD2 = os.getenv("ROBOKASSA_PASSWORD2", "")
+# Separate pair from cabinet «Параметры проведения тестовых платежей»
+ROBOKASSA_TEST_PASSWORD1 = os.getenv("ROBOKASSA_TEST_PASSWORD1", "")
+ROBOKASSA_TEST_PASSWORD2 = os.getenv("ROBOKASSA_TEST_PASSWORD2", "")
 ROBOKASSA_IS_TEST = os.getenv("ROBOKASSA_IS_TEST", "1")
 ROBOKASSA_PAYMENT_URL = os.getenv(
     "ROBOKASSA_PAYMENT_URL",
@@ -496,6 +499,8 @@ ROBOKASSA_RECURRING_URL = os.getenv(
     "https://auth.robokassa.ru/Merchant/Recurring",
 )
 ROBOKASSA_SNO = os.getenv("ROBOKASSA_SNO", "usn_income")  # система налогообложения для чека
+# Skip method-picker widget (hangs); Alias from GetCurrencies, e.g. BankCard
+ROBOKASSA_INC_CURR_LABEL = os.getenv("ROBOKASSA_INC_CURR_LABEL", "BankCard")
 ROBOKASSA_RESULT_URL = os.getenv("ROBOKASSA_RESULT_URL", "")
 ROBOKASSA_SUCCESS_URL = os.getenv("ROBOKASSA_SUCCESS_URL", "https://ottertime.ru/premium/success")
 ROBOKASSA_FAIL_URL = os.getenv("ROBOKASSA_FAIL_URL", "https://ottertime.ru/premium/fail")
@@ -506,12 +511,8 @@ ROBOKASSA_RECURRING_ENABLED = os.getenv("ROBOKASSA_RECURRING_ENABLED", "0").lowe
     "true",
     "yes",
 )
-# 0 = without Receipt (simpler signature for first tests). Set 1 when fiscalization is ready.
-ROBOKASSA_SEND_RECEIPT = os.getenv("ROBOKASSA_SEND_RECEIPT", "0").lower() in (
-    "1",
-    "true",
-    "yes",
-)
+# Receipt is always sent (54-ФЗ). Keep 1 in production .env.
+ROBOKASSA_SEND_RECEIPT = True
 
 # =============================================================================
 # RUSTORE (Android in-app subscriptions via Pay SDK)

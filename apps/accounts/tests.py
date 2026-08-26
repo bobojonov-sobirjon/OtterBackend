@@ -26,3 +26,42 @@ class RegistrationEmailTests(TestCase):
         self.assertEqual(len(mail.outbox), 1)
         self.assertEqual(mail.outbox[0].to, ["welcome@example.com"])
         self.assertIn("ОТТЕР", mail.outbox[0].subject)
+
+
+class LoginAfterRegisterTests(TestCase):
+    def test_login_accepts_same_password_and_mixed_case_email(self):
+        client = APIClient()
+        password = "Qx7!zP2@mN9#"
+        register = client.post(
+            "/api/v1/auth/register/",
+            {"email": "Login.User@Example.COM", "password": password},
+            format="json",
+        )
+        self.assertEqual(register.status_code, 201)
+
+        login = client.post(
+            "/api/v1/auth/login/",
+            {"email": "LOGIN.USER@example.com", "password": password},
+            format="json",
+        )
+        self.assertEqual(login.status_code, 200)
+        self.assertIn("access", login.data["tokens"])
+
+    def test_login_after_register_with_special_chars_password(self):
+        client = APIClient()
+        email = "sobirbobojonov20001@gmail.com"
+        password = "05763104Sobir@"
+        register = client.post(
+            "/api/v1/auth/register/",
+            {"email": email, "password": password},
+            format="json",
+        )
+        self.assertEqual(register.status_code, 201)
+
+        login = client.post(
+            "/api/v1/auth/login/",
+            {"email": email, "password": password},
+            format="json",
+        )
+        self.assertEqual(login.status_code, 200)
+        self.assertIn("access", login.data["tokens"])
