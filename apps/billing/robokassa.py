@@ -8,7 +8,7 @@ import logging
 import re
 from decimal import Decimal
 from typing import Any
-from urllib.parse import quote, urlencode
+from urllib.parse import quote_plus, urlencode
 
 import requests
 from django.conf import settings
@@ -94,13 +94,21 @@ def build_receipt(tariff, quantity: int = 1) -> dict[str, Any]:
 
 
 def receipt_json(tariff) -> str:
-    # Official examples use UTF-8 JSON; signature URL-encodes this string.
-    return json.dumps(build_receipt(tariff), ensure_ascii=False, separators=(",", ":"))
+    # ASCII JSON (\uXXXX) — stable signature; Robokassa still shows Russian names.
+    return json.dumps(build_receipt(tariff), ensure_ascii=True, separators=(",", ":"))
 
 
 def _receipt_for_signature(receipt: str) -> str:
-    """Receipt в подписи должен быть URL-кодирован (документация Robokassa)."""
-    return quote(receipt, safe="")
+    """
+    Robokassa PHP urlencode / Python quote_plus: space → '+'.
+    quote() uses '%20' and Robokassa returns error 29 (bad technical signature).
+    Must match GET Receipt=... from urlencode().
+    """
+    encoded = urlencode({"Receipt": receipt})
+    prefix = "Receipt="
+    if not encoded.startswith(prefix):
+        return quote_plus(receipt, safe="")
+    return encoded[len(prefix) :]
 
 
 def _shp_part(shp: dict[str, str] | None) -> str:
@@ -173,6 +181,7 @@ def build_checkout_params(
         raise RobokassaError("Robokassa credentials are not configured in .env")
 
     receipt = receipt_json(tariff)
+    receipt_enc = _receipt_for_signature(receipt)
     out = f"{Decimal(out_sum):.2f}"
     signature = payment_signature(out, invoice_id, receipt=receipt, shp=shp)
 
@@ -184,7 +193,8 @@ def build_checkout_params(
         "SignatureValue": signature,
         "Culture": "ru",
         "Encoding": "utf-8",
-        "Receipt": receipt,
+        # Same URL-encoded string as in SignatureValue (official PHP example).
+        "Receipt": receipt_enc,
     }
     inc = _cfg("ROBOKASSA_INC_CURR_LABEL")
     if inc:
@@ -207,7 +217,14 @@ def build_checkout_params(
 
 
 def checkout_url_from_params(params: dict[str, str]) -> str:
-    return f"{payment_endpoint()}?{urlencode(params)}"
+    """Receipt is already percent-encoded; other fields are encoded once."""
+    parts: list[str] = []
+    for key, value in params.items():
+        if key == "Receipt":
+            parts.append(f"Receipt={value}")
+        else:
+            parts.append(urlencode({key: value}))
+    return f"{payment_endpoint()}?{'&'.join(parts)}"
 
 
 def build_checkout_url(
