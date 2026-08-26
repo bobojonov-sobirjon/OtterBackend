@@ -81,7 +81,7 @@ class PremiumCheckoutAPIView(APIView):
                 status=503,
             )
         try:
-            payment = create_checkout_payment(
+            payment, checkout_params = create_checkout_payment(
                 user=request.user,
                 tariff=tariff,
                 recurring_consent=serializer.validated_data.get("recurring_consent", False),
@@ -97,6 +97,8 @@ class PremiumCheckoutAPIView(APIView):
         return Response(
             {
                 "checkout_url": payment.checkout_url,
+                "payment_url": robokassa.payment_endpoint(),
+                "checkout_params": checkout_params,
                 "provider": "robokassa",
                 "payment": PaymentSerializer(payment).data,
             },

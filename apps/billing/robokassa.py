@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 from decimal import Decimal
 from typing import Any
 from urllib.parse import quote, urlencode
@@ -31,6 +32,12 @@ def is_configured() -> bool:
     return bool(_cfg("ROBOKASSA_MERCHANT_LOGIN") and _cfg("ROBOKASSA_PASSWORD1") and _cfg("ROBOKASSA_PASSWORD2"))
 
 
+def _receipt_item_name(tariff) -> str:
+    raw = (getattr(tariff, "receipt_name", None) or getattr(tariff, "title", None) or "Otter Premium")
+    cleaned = re.sub(r'[<>"&]', "", str(raw))[:128].strip()
+    return cleaned or "Otter Premium"
+
+
 def recurring_enabled() -> bool:
     """Robokassa must approve recurrents first; otherwise error 34."""
     return bool(getattr(settings, "ROBOKASSA_RECURRING_ENABLED", False))
@@ -40,15 +47,44 @@ def is_test_mode() -> bool:
     return _cfg("ROBOKASSA_IS_TEST", "1") in ("1", "true", "True", "yes")
 
 
+def payment_endpoint() -> str:
+    return _cfg("ROBOKASSA_PAYMENT_URL", "https://auth.robokassa.ru/Merchant/Index.aspx")
+
+
+def _password1() -> str:
+    """IsTest=1 must sign with cabinet TEST Password #1, not combat Password #1."""
+    if is_test_mode():
+        test = _cfg("ROBOKASSA_TEST_PASSWORD1")
+        if test:
+            return test
+        logger.warning("ROBOKASSA_IS_TEST=1 but ROBOKASSA_TEST_PASSWORD1 is empty")
+    return _cfg("ROBOKASSA_PASSWORD1")
+
+
+def _password2() -> str:
+    if is_test_mode():
+        test = _cfg("ROBOKASSA_TEST_PASSWORD2")
+        if test:
+            return test
+        logger.warning("ROBOKASSA_IS_TEST=1 but ROBOKASSA_TEST_PASSWORD2 is empty")
+    return _cfg("ROBOKASSA_PASSWORD2")
+
+
 def build_receipt(tariff, quantity: int = 1) -> dict[str, Any]:
     """Номенклатура для фискализации (мать и дочь — одинаково по смыслу)."""
+    total = Decimal(tariff.price) * quantity
+    item_sum: int | float
+    if total == total.to_integral():
+        item_sum = int(total)
+    else:
+        item_sum = float(f"{total:.2f}")
     return {
         "sno": _cfg("ROBOKASSA_SNO", "usn_income"),
         "items": [
             {
-                "name": (tariff.receipt_name or tariff.title)[:128],
+                "name": _receipt_item_name(tariff),
                 "quantity": quantity,
-                "sum": float(Decimal(tariff.price) * quantity),
+                "sum": item_sum,
                 "payment_method": tariff.payment_method or "full_payment",
                 "payment_object": tariff.payment_object or "service",
                 "tax": tariff.vat or "none",
@@ -58,6 +94,7 @@ def build_receipt(tariff, quantity: int = 1) -> dict[str, Any]:
 
 
 def receipt_json(tariff) -> str:
+    # Official examples use UTF-8 JSON; signature URL-encodes this string.
     return json.dumps(build_receipt(tariff), ensure_ascii=False, separators=(",", ":"))
 
 
@@ -88,7 +125,7 @@ def payment_signature(
     Shp_* — строго после Password1, по алфавиту.
     """
     login = _cfg("ROBOKASSA_MERCHANT_LOGIN")
-    password1 = _cfg("ROBOKASSA_PASSWORD1")
+    password1 = _password1()
     out = f"{Decimal(out_sum):.2f}"
     chunks = [login, out, str(invoice_id)]
     if receipt:
@@ -100,7 +137,7 @@ def payment_signature(
 
 def result_signature(out_sum: str, invoice_id: int, shp: dict[str, str] | None = None) -> str:
     """OutSum:InvId:Password2[:Shp_*=*]"""
-    password2 = _cfg("ROBOKASSA_PASSWORD2")
+    password2 = _password2()
     raw = f"{out_sum}:{invoice_id}:{password2}" + _shp_part(shp)
     return _md5(raw)
 
@@ -121,6 +158,58 @@ def verify_result_signature(out_sum: str, invoice_id: int, signature: str, shp: 
     return (signature or "").lower() in candidates
 
 
+def build_checkout_params(
+    *,
+    out_sum: Decimal,
+    invoice_id: int,
+    description: str,
+    tariff,
+    recurring: bool = False,
+    user_email: str | None = None,
+    shp: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Fields for POST to Index.aspx (Robokassa recommends POST when Receipt is used)."""
+    if not is_configured():
+        raise RobokassaError("Robokassa credentials are not configured in .env")
+
+    receipt = receipt_json(tariff)
+    out = f"{Decimal(out_sum):.2f}"
+    signature = payment_signature(out, invoice_id, receipt=receipt, shp=shp)
+
+    params: dict[str, str] = {
+        "MerchantLogin": _cfg("ROBOKASSA_MERCHANT_LOGIN"),
+        "OutSum": out,
+        "InvId": str(invoice_id),
+        "Description": description[:100],
+        "SignatureValue": signature,
+        "Culture": "ru",
+        "Encoding": "utf-8",
+        "Receipt": receipt,
+    }
+    inc = _cfg("ROBOKASSA_INC_CURR_LABEL")
+    if inc:
+        params["IncCurrLabel"] = inc
+    if recurring:
+        params["Recurring"] = "true"
+    if user_email:
+        params["Email"] = user_email
+    if is_test_mode():
+        params["IsTest"] = "1"
+    if shp:
+        params.update(shp)
+    logger.info(
+        "Robokassa checkout InvId=%s OutSum=%s Receipt=%s",
+        invoice_id,
+        out,
+        receipt[:180],
+    )
+    return params
+
+
+def checkout_url_from_params(params: dict[str, str]) -> str:
+    return f"{payment_endpoint()}?{urlencode(params)}"
+
+
 def build_checkout_url(
     *,
     out_sum: Decimal,
@@ -131,36 +220,16 @@ def build_checkout_url(
     user_email: str | None = None,
     shp: dict[str, str] | None = None,
 ) -> str:
-    if not is_configured():
-        raise RobokassaError("Robokassa credentials are not configured in .env")
-
-    send_receipt = bool(getattr(settings, "ROBOKASSA_SEND_RECEIPT", False))
-    receipt = receipt_json(tariff) if send_receipt else None
-    out = f"{Decimal(out_sum):.2f}"
-    signature = payment_signature(out, invoice_id, receipt=receipt, shp=shp)
-
-    params: dict[str, Any] = {
-        "MerchantLogin": _cfg("ROBOKASSA_MERCHANT_LOGIN"),
-        "OutSum": out,
-        "InvId": invoice_id,
-        "Description": description[:100],
-        "SignatureValue": signature,
-        "Culture": "ru",
-        "Encoding": "utf-8",
-    }
-    if receipt:
-        params["Receipt"] = receipt
-    if recurring:
-        params["Recurring"] = "true"
-    if user_email:
-        params["Email"] = user_email
-    if is_test_mode():
-        params["IsTest"] = "1"
-    if shp:
-        params.update(shp)
-
-    base = _cfg("ROBOKASSA_PAYMENT_URL", "https://auth.robokassa.ru/Merchant/Index.aspx")
-    return f"{base}?{urlencode(params)}"
+    params = build_checkout_params(
+        out_sum=out_sum,
+        invoice_id=invoice_id,
+        description=description,
+        tariff=tariff,
+        recurring=recurring,
+        user_email=user_email,
+        shp=shp,
+    )
+    return checkout_url_from_params(params)
 
 
 def build_sdk_params(
@@ -180,9 +249,8 @@ def build_sdk_params(
     if not is_configured():
         raise RobokassaError("Robokassa credentials are not configured in .env")
 
-    send_receipt = bool(getattr(settings, "ROBOKASSA_SEND_RECEIPT", False))
-    receipt_obj = build_receipt(tariff) if send_receipt else None
-    receipt = receipt_json(tariff) if send_receipt else None
+    receipt_obj = build_receipt(tariff)
+    receipt = receipt_json(tariff)
     out = f"{Decimal(out_sum):.2f}"
     signature = payment_signature(out, invoice_id, receipt=receipt, shp=shp)
 
@@ -220,8 +288,7 @@ def charge_recurring(
     if not is_configured():
         raise RobokassaError("Robokassa credentials are not configured in .env")
 
-    send_receipt = bool(getattr(settings, "ROBOKASSA_SEND_RECEIPT", False))
-    receipt = receipt_json(tariff) if send_receipt else None
+    receipt = receipt_json(tariff)
     out = f"{Decimal(out_sum):.2f}"
     signature = payment_signature(out, invoice_id, receipt=receipt, shp=shp)
 
@@ -232,9 +299,8 @@ def charge_recurring(
         "OutSum": out,
         "Description": description[:100],
         "SignatureValue": signature,
+        "Receipt": receipt,
     }
-    if receipt:
-        data["Receipt"] = receipt
     if shp:
         data.update(shp)
     if _cfg("ROBOKASSA_IS_TEST", "1") in ("1", "true", "True", "yes"):
