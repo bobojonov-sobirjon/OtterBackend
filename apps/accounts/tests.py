@@ -1,3 +1,4 @@
+from django.contrib.auth import get_user_model
 from django.core import mail
 from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
@@ -65,3 +66,47 @@ class LoginAfterRegisterTests(TestCase):
         )
         self.assertEqual(login.status_code, 200)
         self.assertIn("access", login.data["tokens"])
+
+
+class ProfileDeleteTests(TestCase):
+    def test_delete_profile_removes_user(self):
+        client = APIClient()
+        password = "Qx7!zP2@mN9#"
+        email = "delete-me@example.com"
+        register = client.post(
+            "/api/v1/auth/register/",
+            {"email": email, "password": password},
+            format="json",
+        )
+        self.assertEqual(register.status_code, 201)
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {register.data['tokens']['access']}")
+
+        response = client.delete("/api/v1/profile/")
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(get_user_model().objects.filter(email=email).exists())
+
+    def test_delete_profile_requires_auth(self):
+        response = APIClient().delete("/api/v1/profile/")
+        self.assertEqual(response.status_code, 401)
+
+
+class ProfileDeleteTests(TestCase):
+    def test_delete_profile_removes_user(self):
+        client = APIClient()
+        password = "Qx7!zP2@mN9#"
+        email = "delete-me@example.com"
+        register = client.post(
+            "/api/v1/auth/register/",
+            {"email": email, "password": password},
+            format="json",
+        )
+        self.assertEqual(register.status_code, 201)
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {register.data['tokens']['access']}")
+
+        response = client.delete("/api/v1/profile/")
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(get_user_model().objects.filter(email=email).exists())
+
+    def test_delete_profile_requires_auth(self):
+        response = APIClient().delete("/api/v1/profile/")
+        self.assertEqual(response.status_code, 401)

@@ -260,6 +260,23 @@ class ПрофильAPIView(APIView):
         serializer.save()
         return Response(serializer.data, status=200)
 
+    @extend_schema(
+        tags=["Профиль"],
+        summary="Удаление аккаунта",
+        description="Безвозвратно удаляет текущего пользователя и связанные данные.",
+        responses={
+            204: OpenApiResponse(description="Аккаунт удалён."),
+            401: OpenApiResponse(description="Требуется авторизация."),
+        },
+    )
+    def delete(self, request):
+        user = request.user
+        avatar = user.avatar
+        user.delete()
+        if avatar:
+            avatar.delete(save=False)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
 
 class ChangePasswordAPIView(APIView):
     permission_classes = [permissions.IsAuthenticated]
