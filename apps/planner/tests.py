@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
@@ -7,6 +7,7 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from .models import (
+    AppSettings,
     FAQEntry,
     FCMDevice,
     HelpRequest,
@@ -16,7 +17,12 @@ from .models import (
     UserNotification,
 )
 from .notifications import send_task_reminder
-from .services import complete_task_with_repeat, reassign_matrix_tasks, snooze_reminder
+from .services import (
+    complete_task_with_repeat,
+    next_weekday_occurrence,
+    reassign_matrix_tasks,
+    snooze_reminder,
+)
 
 
 class PlannerBacklogTests(TestCase):
@@ -184,6 +190,31 @@ class PlannerBacklogTests(TestCase):
         self.assertIsNone(response.data.get("reminder_at"))
         task = Task.objects.get(id=response.data["id"])
         self.assertIsNone(task.reminder_at)
+
+    @patch("apps.planner.serializers.resolve_user_timezone")
+    def test_naive_due_at_uses_user_timezone_not_moscow(self, tz_mock):
+        """22:30 without offset must mean user's timezone (Tashkent), not Europe/Moscow."""
+        from zoneinfo import ZoneInfo
+
+        tz_mock.return_value = ZoneInfo("Asia/Tashkent")
+        response = self.client.post(
+            "/api/v1/tasks/",
+            {
+                "title": "TZ wall clock",
+                "due_at": "2027-09-01T22:30:00",
+                "reminder_offset_minutes": 0,
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertIn("+05:00", response.data["due_at"])
+        self.assertIn("22:30:00", response.data["due_at"])
+
+        task = Task.objects.get(id=response.data["id"])
+        utc = task.due_at.astimezone(ZoneInfo("UTC"))
+        self.assertEqual(utc.hour, 17)
+        self.assertEqual(utc.minute, 30)
+        self.assertEqual(task.reminder_at, task.due_at)
 
     def test_device_registration_is_upsert(self):
         """Одинаковый device_id обновляет token, а не создаёт дубль."""
@@ -426,3 +457,185 @@ class PlannerBacklogTests(TestCase):
             mobile2.data["google_play"],
             "https://play.google.com/store/apps/details?id=com.otter.app",
         )
+
+
+class RepeatWeekdaysTests(TestCase):
+    """Custom weekly recurrence: persist, serialize, spawn next matching weekday."""
+
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(
+            email="weekdays@example.com",
+            password="StrongPassword123!",
+        )
+        self.client = APIClient()
+        self.client.force_authenticate(self.user)
+        from apps.pomodoro.models import Sound
+
+        notif, _ = Sound.objects.get_or_create(
+            key="default",
+            category=Sound.Category.NOTIFICATION,
+            defaults={"title": "Default", "is_active": True},
+        )
+        comp, _ = Sound.objects.get_or_create(
+            key="default",
+            category=Sound.Category.COMPLETION,
+            defaults={"title": "Default", "is_active": True},
+        )
+        AppSettings.objects.get_or_create(
+            user=self.user,
+            defaults={
+                "notification_sound": notif,
+                "completion_sound": comp,
+                "timezone": "Europe/Moscow",
+            },
+        )
+
+    def test_next_weekday_friday_to_monday(self):
+        """Пн–Пт after Friday jumps to next Monday, same clock time."""
+        friday = timezone.make_aware(datetime(2026, 9, 4, 10, 0, 0))
+        nxt = next_weekday_occurrence(friday, [1, 2, 3, 4, 5], interval=1)
+        self.assertEqual(nxt.date().isoformat(), "2026-09-07")
+        self.assertEqual(nxt.hour, 10)
+        self.assertEqual(nxt.isoweekday(), 1)
+
+    def test_create_and_get_persists_weekdays(self):
+        """POST Пн–Пт → GET returns the same [1,2,3,4,5]."""
+        due = timezone.make_aware(datetime(2026, 9, 7, 9, 30, 0))
+        created = self.client.post(
+            "/api/v1/tasks/",
+            {
+                "title": "Будни",
+                "due_at": due.isoformat(),
+                "repeat_unit": "week",
+                "repeat_interval": 1,
+                "repeat_weekdays": [1, 2, 3, 4, 5],
+            },
+            format="json",
+        )
+        self.assertEqual(created.status_code, 201, created.data)
+        self.assertEqual(created.data["repeat_weekdays"], [1, 2, 3, 4, 5])
+        task_id = created.data["id"]
+
+        detail = self.client.get(f"/api/v1/tasks/{task_id}/")
+        self.assertEqual(detail.status_code, 200)
+        self.assertEqual(detail.data["repeat_weekdays"], [1, 2, 3, 4, 5])
+        self.assertEqual(detail.data["repeat_unit"], "week")
+
+        listed = self.client.get("/api/v1/tasks/")
+        self.assertEqual(listed.status_code, 200)
+        rows = listed.data if isinstance(listed.data, list) else listed.data.get("results", [])
+        match = next(item for item in rows if item["id"] == task_id)
+        self.assertEqual(match["repeat_weekdays"], [1, 2, 3, 4, 5])
+
+    def test_patch_persists_and_rejects_invalid(self):
+        """PATCH stores sorted unique days; values outside 1–7 are 400."""
+        due = timezone.now() + timedelta(days=1)
+        created = self.client.post(
+            "/api/v1/tasks/",
+            {
+                "title": "Patch weekdays",
+                "due_at": due.isoformat(),
+                "repeat_unit": "week",
+                "repeat_interval": 1,
+            },
+            format="json",
+        )
+        self.assertEqual(created.status_code, 201, created.data)
+        self.assertEqual(created.data.get("repeat_weekdays") or [], [])
+        task_id = created.data["id"]
+
+        patched = self.client.patch(
+            f"/api/v1/tasks/{task_id}/",
+            {"repeat_weekdays": [5, 1, 1, 3]},
+            format="json",
+        )
+        self.assertEqual(patched.status_code, 200, patched.data)
+        self.assertEqual(patched.data["repeat_weekdays"], [1, 3, 5])
+
+        bad = self.client.patch(
+            f"/api/v1/tasks/{task_id}/",
+            {"repeat_weekdays": [1, 8]},
+            format="json",
+        )
+        self.assertEqual(bad.status_code, 400)
+
+        to_daily = self.client.patch(
+            f"/api/v1/tasks/{task_id}/",
+            {"repeat_unit": "day"},
+            format="json",
+        )
+        self.assertEqual(to_daily.status_code, 200, to_daily.data)
+        self.assertEqual(to_daily.data["repeat_weekdays"], [])
+
+    def test_complete_copies_weekdays_and_picks_next_day(self):
+        """Complete copies repeat_weekdays onto next_task; Friday → next Monday."""
+        friday = timezone.make_aware(datetime(2026, 9, 4, 11, 0, 0))
+        created = self.client.post(
+            "/api/v1/tasks/",
+            {
+                "title": "Пн Ср Пт",
+                "due_at": friday.isoformat(),
+                "repeat_unit": "week",
+                "repeat_interval": 1,
+                "repeat_weekdays": [1, 3, 5],
+            },
+            format="json",
+        )
+        self.assertEqual(created.status_code, 201, created.data)
+        task_id = created.data["id"]
+        series_id = created.data["series_id"]
+
+        complete = self.client.post(f"/api/v1/tasks/{task_id}/complete/")
+        self.assertEqual(complete.status_code, 200, complete.data)
+        next_task = complete.data["next_task"]
+        self.assertIsNotNone(next_task)
+        self.assertEqual(next_task["repeat_weekdays"], [1, 3, 5])
+        self.assertEqual(next_task["repeat_unit"], "week")
+        self.assertEqual(next_task["series_id"], series_id)
+        self.assertEqual(next_task["parent_task"], task_id)
+        next_due = datetime.fromisoformat(next_task["due_at"].replace("Z", "+00:00"))
+        self.assertEqual(next_due.date().isoformat(), "2026-09-07")
+        self.assertEqual(next_due.isoweekday(), 1)
+
+    def test_grouped_and_calendar_include_weekdays(self):
+        """grouped + calendar payloads always include repeat_weekdays."""
+        due = timezone.make_aware(datetime(2026, 9, 7, 15, 0, 0))
+        created = self.client.post(
+            "/api/v1/tasks/",
+            {
+                "title": "Календарные будни",
+                "due_at": due.isoformat(),
+                "repeat_unit": "week",
+                "repeat_interval": 1,
+                "repeat_weekdays": [1, 2, 3, 4, 5],
+            },
+            format="json",
+        )
+        self.assertEqual(created.status_code, 201, created.data)
+        task_id = created.data["id"]
+
+        grouped = self.client.get("/api/v1/tasks/grouped/")
+        self.assertEqual(grouped.status_code, 200, grouped.data)
+        found = None
+        for group in grouped.data:
+            for item in group.get("tasks") or []:
+                if item["id"] == task_id:
+                    found = item
+                    break
+        self.assertIsNotNone(found)
+        self.assertEqual(found["repeat_weekdays"], [1, 2, 3, 4, 5])
+
+        from apps.billing.models import Subscription
+        from apps.billing.services import get_or_create_subscription
+
+        sub = get_or_create_subscription(self.user)
+        sub.status = Subscription.Status.ACTIVE
+        sub.premium_until = None
+        sub.save(update_fields=["status", "premium_until", "updated_at"])
+
+        calendar = self.client.get("/api/v1/calendar/", {"view": "week", "date": "2026-09-07"})
+        self.assertEqual(calendar.status_code, 200, calendar.data)
+        cal_rows = calendar.data.get("tasks") or []
+        cal_match = next((item for item in cal_rows if item["id"] == task_id), None)
+        self.assertIsNotNone(cal_match)
+        self.assertEqual(cal_match["repeat_weekdays"], [1, 2, 3, 4, 5])

@@ -60,6 +60,13 @@ class Task(models.Model):
     )
     repeat_interval = models.PositiveIntegerField("Интервал повтора", default=1)
     repeat_until = models.DateField("Повторять до", blank=True, null=True)
+    repeat_weekdays = models.JSONField(
+        "Дни недели повтора (ISO 1=Пн … 7=Вс)",
+        blank=True,
+        null=True,
+        default=list,
+        help_text="Пусто / null = обычное еженедельное повторение. Пример Пн–Пт: [1,2,3,4,5].",
+    )
     series_id = models.UUIDField(
         "ID серии повторов",
         blank=True,

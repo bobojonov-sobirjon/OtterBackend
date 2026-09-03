@@ -1,6 +1,7 @@
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from django.conf import settings as django_settings
 from django.utils import timezone
 from rest_framework import serializers
 
@@ -19,7 +20,27 @@ from .models import (
     TaskAttachment,
     UserNotification,
 )
-from .services import complete_task_with_repeat, task_group_key
+from .services import (
+    complete_task_with_repeat,
+    normalize_repeat_weekdays,
+    resolve_user_timezone,
+    task_group_key,
+)
+
+
+class UserTZDateTimeField(serializers.DateTimeField):
+    """Naive datetimes are read in the task owner's timezone, not Europe/Moscow."""
+
+    def default_timezone(self):
+        request = None
+        if getattr(self, "root", None) is not None:
+            request = getattr(self.root, "context", {}).get("request")
+        user = getattr(request, "user", None) if request is not None else None
+        if user is not None and getattr(user, "is_authenticated", False):
+            return resolve_user_timezone(user)
+        if django_settings.USE_TZ:
+            return timezone.get_current_timezone()
+        return None
 
 
 def _sound_queryset(category: str):
@@ -74,6 +95,21 @@ class TaskSerializer(serializers.ModelSerializer):
     )
     attachments = TaskAttachmentSerializer(many=True, read_only=True)
     image_url = serializers.SerializerMethodField()
+    due_at = UserTZDateTimeField(required=False, allow_null=True)
+    start_at = UserTZDateTimeField(required=False, allow_null=True)
+    end_at = UserTZDateTimeField(required=False, allow_null=True)
+    reminder_at = UserTZDateTimeField(required=False, allow_null=True)
+    reminder_delivered_at = UserTZDateTimeField(read_only=True)
+    completed_at = UserTZDateTimeField(read_only=True)
+    created_at = UserTZDateTimeField(read_only=True)
+    updated_at = UserTZDateTimeField(read_only=True)
+    repeat_weekdays = serializers.ListField(
+        child=serializers.IntegerField(min_value=1, max_value=7),
+        required=False,
+        allow_null=True,
+        allow_empty=True,
+        help_text="ISO дни недели 1=Пн … 7=Вс. Пусто = обычный weekly.",
+    )
 
     class Meta:
         model = Task
@@ -91,6 +127,7 @@ class TaskSerializer(serializers.ModelSerializer):
             "repeat_unit",
             "repeat_interval",
             "repeat_until",
+            "repeat_weekdays",
             "series_id",
             "parent_task",
             "priority",
@@ -149,6 +186,16 @@ class TaskSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 {"repeat_interval": "Интервал повтора должен быть >= 1."}
             )
+        if repeat_unit != Task.RepeatUnit.WEEK:
+            if "repeat_unit" in attrs or "repeat_weekdays" in attrs:
+                attrs["repeat_weekdays"] = []
+        elif "repeat_weekdays" in attrs:
+            try:
+                attrs["repeat_weekdays"] = normalize_repeat_weekdays(
+                    attrs.get("repeat_weekdays")
+                )
+            except ValueError as exc:
+                raise serializers.ValidationError({"repeat_weekdays": str(exc)}) from exc
         if "reminder_offset_minutes" in attrs and "reminder_at" not in attrs:
             offset = attrs.get("reminder_offset_minutes")
             if offset is not None:
@@ -215,6 +262,16 @@ class TaskSerializer(serializers.ModelSerializer):
             instance.save(update_fields=["is_completed", "completed_at", "updated_at"])
             instance._spawned_next_task = None
         return instance
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        try:
+            data["repeat_weekdays"] = normalize_repeat_weekdays(
+                data.get("repeat_weekdays")
+            )
+        except ValueError:
+            data["repeat_weekdays"] = []
+        return data
 
 
 class TaskGroupSerializer(serializers.Serializer):

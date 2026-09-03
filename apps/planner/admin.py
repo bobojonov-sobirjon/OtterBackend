@@ -1,5 +1,6 @@
 from django.contrib import admin
 from django.shortcuts import redirect
+from django.utils import timezone
 from django.utils.html import format_html
 
 from .models import (
@@ -16,6 +17,7 @@ from .models import (
     TaskAttachment,
     UserNotification,
 )
+from .services import resolve_user_timezone
 
 
 class TaskAttachmentInline(admin.TabularInline):
@@ -88,12 +90,27 @@ class TaskAdmin(admin.ModelAdmin):
         "priority",
         "is_completed",
         "is_all_day",
-        "due_at",
+        "due_at_local",
+        "reminder_at_local",
         "repeat_unit",
     )
     list_filter = ("priority", "is_completed", "matrix_block", "is_all_day", "repeat_unit")
     search_fields = ("title", "description", "user__email", "series_id")
     inlines = [TaskAttachmentInline]
+
+    def _local(self, obj: Task, value):
+        if not value:
+            return "—"
+        tz = resolve_user_timezone(obj.user)
+        return timezone.localtime(value, tz).strftime("%Y-%m-%d %H:%M %Z")
+
+    @admin.display(description="Срок (часовой пояс пользователя)")
+    def due_at_local(self, obj: Task) -> str:
+        return self._local(obj, obj.due_at)
+
+    @admin.display(description="Напоминание (часовой пояс пользователя)")
+    def reminder_at_local(self, obj: Task) -> str:
+        return self._local(obj, obj.reminder_at)
 
 
 @admin.register(TaskAttachment)

@@ -89,6 +89,42 @@ def shift_dt(value, unit: str, interval: int):
     return value
 
 
+def normalize_repeat_weekdays(raw) -> list[int]:
+    """ISO weekdays 1=Mon … 7=Sun, unique, sorted. Empty = plain weekly."""
+    if raw in (None, "", []):
+        return []
+    if not isinstance(raw, (list, tuple)):
+        raise ValueError("repeat_weekdays должен быть списком чисел 1–7.")
+    seen: set[int] = set()
+    days: list[int] = []
+    for item in raw:
+        try:
+            day = int(item)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("repeat_weekdays: допустимы только целые 1–7.") from exc
+        if day < 1 or day > 7:
+            raise ValueError("repeat_weekdays: допустимы только числа 1–7 (ISO).")
+        if day not in seen:
+            seen.add(day)
+            days.append(day)
+    days.sort()
+    return days
+
+
+def next_weekday_occurrence(value, weekdays: list[int], interval: int = 1):
+    """Next datetime after `value` matching ISO weekdays. Same clock time."""
+    if value is None or not weekdays:
+        return None
+    interval = max(int(interval or 1), 1)
+    current = value.isoweekday()
+    later = [day for day in weekdays if day > current]
+    if later:
+        return value + timedelta(days=later[0] - current)
+    first = weekdays[0]
+    days = (7 - current) + first + 7 * (interval - 1)
+    return value + timedelta(days=days)
+
+
 def ensure_series_id(task: Task) -> uuid.UUID:
     if task.series_id:
         return task.series_id
@@ -124,9 +160,28 @@ def _next_schedule(task: Task) -> tuple:
     """
     Compute next occurrence datetimes from this instance.
     Prefer due_at as recurrence anchor; also shift start/end/reminder.
+    Custom weekly days (repeat_weekdays) pick the next matching weekday.
     """
     unit = task.repeat_unit
     interval = task.repeat_interval or 1
+    weekdays = normalize_repeat_weekdays(getattr(task, "repeat_weekdays", None))
+
+    if unit == Task.RepeatUnit.WEEK and weekdays:
+        anchor = task.due_at or task.start_at
+        if anchor is None:
+            anchor = timezone.now()
+        next_anchor = next_weekday_occurrence(anchor, weekdays, interval)
+        delta = next_anchor - anchor
+        next_due = (task.due_at + delta) if task.due_at else None
+        next_start = (task.start_at + delta) if task.start_at else None
+        next_end = (task.end_at + delta) if task.end_at else None
+        next_reminder = (task.reminder_at + delta) if task.reminder_at else None
+        if next_due is None and next_start is None:
+            next_due = next_anchor
+            if task.reminder_offset_minutes is not None:
+                next_reminder = next_due - timedelta(minutes=task.reminder_offset_minutes)
+        return next_due, next_start, next_end, next_reminder
+
     next_due = shift_dt(task.due_at, unit, interval)
     next_start = shift_dt(task.start_at, unit, interval)
     next_end = shift_dt(task.end_at, unit, interval)
@@ -220,6 +275,7 @@ def complete_task_with_repeat(task: Task) -> tuple[Task, Task | None]:
         repeat_unit=task.repeat_unit,
         repeat_interval=task.repeat_interval,
         repeat_until=task.repeat_until,
+        repeat_weekdays=normalize_repeat_weekdays(getattr(task, "repeat_weekdays", None)),
         series_id=series_id,
         parent_task=task,
         priority=task.priority,
