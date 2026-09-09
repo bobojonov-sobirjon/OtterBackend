@@ -110,6 +110,17 @@ def _message_for_device(
     )
 
 
+def reset_reminder_delivery(task: Task) -> None:
+    """Allow the same task to fire FCM again after due/reminder was moved."""
+    NotificationDelivery.objects.filter(task=task).update(
+        status=NotificationDelivery.Status.PENDING,
+        message_id="",
+        error="",
+        attempted_at=None,
+        sent_at=None,
+    )
+
+
 def _is_invalid_token_error(exc: Exception) -> bool:
     """Определяет ошибки, после которых FCM token нужно отключить."""
     return type(exc).__name__ in {

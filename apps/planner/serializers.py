@@ -20,12 +20,32 @@ from .models import (
     TaskAttachment,
     UserNotification,
 )
+from .notifications import reset_reminder_delivery
 from .services import (
     complete_task_with_repeat,
     normalize_repeat_weekdays,
     resolve_user_timezone,
     task_group_key,
 )
+
+
+def _field_changed(attrs, instance, field) -> bool:
+    if field not in attrs:
+        return False
+    if instance is None:
+        return True
+    return attrs[field] != getattr(instance, field)
+
+
+def _compute_reminder_from_offset(anchor, offset):
+    """offset minutes before due/start. Past + offset 0 → no instant push."""
+    computed = anchor - timedelta(minutes=offset)
+    now = timezone.now()
+    if computed > now:
+        return computed
+    if offset <= 0:
+        return None
+    return now + timedelta(minutes=offset)
 
 
 class UserTZDateTimeField(serializers.DateTimeField):
@@ -196,17 +216,32 @@ class TaskSerializer(serializers.ModelSerializer):
                 )
             except ValueError as exc:
                 raise serializers.ValidationError({"repeat_weekdays": str(exc)}) from exc
-        if "reminder_offset_minutes" in attrs and "reminder_at" not in attrs:
-            offset = attrs.get("reminder_offset_minutes")
-            if offset is not None:
-                anchor = attrs.get(
-                    "due_at",
-                    getattr(self.instance, "due_at", None),
-                ) or attrs.get(
-                    "start_at",
-                    getattr(self.instance, "start_at", None),
-                )
-                if not anchor:
+        instance = self.instance
+        offset_provided = "reminder_offset_minutes" in attrs
+        explicit_reminder = "reminder_at" in attrs
+        offset = attrs.get(
+            "reminder_offset_minutes",
+            getattr(instance, "reminder_offset_minutes", None) if instance else None,
+        )
+        due_changed = _field_changed(attrs, instance, "due_at")
+        start_changed = _field_changed(attrs, instance, "start_at")
+        anchor_changed = due_changed or start_changed
+        # Deadline move + stored offset: recompute even if client sent stale reminder_at
+        # (calendar drag often PATCHes the full object).
+        should_recompute = offset is not None and (
+            (offset_provided and not explicit_reminder)
+            or (anchor_changed and instance is not None)
+        )
+        if should_recompute:
+            anchor = attrs.get(
+                "due_at",
+                getattr(instance, "due_at", None) if instance else None,
+            ) or attrs.get(
+                "start_at",
+                getattr(instance, "start_at", None) if instance else None,
+            )
+            if not anchor:
+                if offset_provided:
                     raise serializers.ValidationError(
                         {
                             "reminder_offset_minutes": (
@@ -214,18 +249,20 @@ class TaskSerializer(serializers.ModelSerializer):
                             )
                         }
                     )
-                # Normal: remind `offset` minutes before due/start (budilnik).
-                computed = anchor - timedelta(minutes=offset)
-                now = timezone.now()
-                if computed <= now:
-                    # Past/too-close deadline: never schedule "right now"
-                    # (offset=0 → now+0 caused instant push after create).
-                    if offset <= 0:
-                        attrs["reminder_at"] = None
-                    else:
-                        attrs["reminder_at"] = now + timedelta(minutes=offset)
-                else:
-                    attrs["reminder_at"] = computed
+            else:
+                attrs["reminder_at"] = _compute_reminder_from_offset(anchor, offset)
+        elif (
+            instance is not None
+            and anchor_changed
+            and not explicit_reminder
+            and instance.reminder_at
+        ):
+            old_anchor = instance.due_at or instance.start_at
+            new_anchor = attrs.get("due_at", instance.due_at) or attrs.get(
+                "start_at", instance.start_at
+            )
+            if old_anchor and new_anchor:
+                attrs["reminder_at"] = instance.reminder_at + (new_anchor - old_anchor)
         return attrs
 
     def create(self, validated_data):
@@ -252,7 +289,13 @@ class TaskSerializer(serializers.ModelSerializer):
             import uuid
 
             validated_data["series_id"] = uuid.uuid4()
+        reminder_rescheduled = (
+            "reminder_at" in validated_data
+            and validated_data["reminder_at"] != instance.reminder_at
+        )
         instance = super().update(instance, validated_data)
+        if reminder_rescheduled:
+            reset_reminder_delivery(instance)
         if is_completed is True and not was_completed:
             instance, next_task = complete_task_with_repeat(instance)
             # Surfaced by TaskViewSet.update / partial_update into response JSON.

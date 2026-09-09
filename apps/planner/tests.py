@@ -216,6 +216,100 @@ class PlannerBacklogTests(TestCase):
         self.assertEqual(utc.minute, 30)
         self.assertEqual(task.reminder_at, task.due_at)
 
+    @patch("apps.planner.notifications.messaging.send", return_value="message-reschedule")
+    @patch("apps.planner.notifications.get_firebase_app", return_value=object())
+    def test_reschedule_due_resets_reminder_and_can_fire_again(
+        self, firebase_app_mock, send_mock
+    ):
+        """После первого пуша сдвиг due_at на +2 мин должен снова запланировать reminder."""
+        FCMDevice.objects.create(
+            user=self.user,
+            token="push-token-reschedule",
+            device_id="phone-reschedule",
+            platform=FCMDevice.Platform.ANDROID,
+        )
+        due = timezone.now() + timedelta(minutes=3)
+        created = self.client.post(
+            "/api/v1/tasks/",
+            {
+                "title": "Сдвиг на 2 минуты",
+                "due_at": due.isoformat(),
+                "reminder_offset_minutes": 0,
+            },
+            format="json",
+        )
+        self.assertEqual(created.status_code, 201, created.data)
+        task_id = created.data["id"]
+        task = Task.objects.get(id=task_id)
+        self.assertEqual(task.reminder_at, task.due_at)
+
+        send_task_reminder(task)
+        task.refresh_from_db()
+        self.assertIsNotNone(task.reminder_delivered_at)
+        self.assertEqual(send_mock.call_count, 1)
+        self.assertEqual(
+            NotificationDelivery.objects.get(task=task).status,
+            NotificationDelivery.Status.SENT,
+        )
+
+        stale_reminder = task.reminder_at
+        new_due = due + timedelta(minutes=2)
+        patched = self.client.patch(
+            f"/api/v1/tasks/{task_id}/",
+            {
+                "due_at": new_due.isoformat(),
+                "reminder_offset_minutes": 0,
+                "reminder_at": stale_reminder.isoformat(),
+            },
+            format="json",
+        )
+        self.assertEqual(patched.status_code, 200, patched.data)
+        task.refresh_from_db()
+        self.assertIsNone(task.reminder_delivered_at)
+        self.assertAlmostEqual(
+            task.reminder_at,
+            new_due,
+            delta=timedelta(seconds=2),
+        )
+        self.assertEqual(
+            NotificationDelivery.objects.get(task=task).status,
+            NotificationDelivery.Status.PENDING,
+        )
+
+        task.reminder_at = timezone.now() - timedelta(seconds=1)
+        task.save(update_fields=["reminder_at"])
+        result = send_task_reminder(task)
+        self.assertEqual(result["sent"], 1)
+        self.assertEqual(send_mock.call_count, 2)
+
+    def test_patch_due_only_moves_reminder_from_offset(self):
+        """Календарный drag: только due_at — reminder_at пересчитывается с offset."""
+        due = timezone.now() + timedelta(minutes=10)
+        created = self.client.post(
+            "/api/v1/tasks/",
+            {
+                "title": "Только due",
+                "due_at": due.isoformat(),
+                "reminder_offset_minutes": 0,
+            },
+            format="json",
+        )
+        self.assertEqual(created.status_code, 201, created.data)
+        task_id = created.data["id"]
+        Task.objects.filter(id=task_id).update(reminder_delivered_at=timezone.now())
+
+        new_due = due + timedelta(minutes=2)
+        patched = self.client.patch(
+            f"/api/v1/tasks/{task_id}/",
+            {"due_at": new_due.isoformat()},
+            format="json",
+        )
+        self.assertEqual(patched.status_code, 200, patched.data)
+        self.assertIsNone(patched.data.get("reminder_delivered_at"))
+        task = Task.objects.get(id=task_id)
+        self.assertIsNone(task.reminder_delivered_at)
+        self.assertAlmostEqual(task.reminder_at, new_due, delta=timedelta(seconds=2))
+
     def test_device_registration_is_upsert(self):
         """Одинаковый device_id обновляет token, а не создаёт дубль."""
         payload = {
