@@ -133,6 +133,33 @@ def ensure_series_id(task: Task) -> uuid.UUID:
     return task.series_id
 
 
+def cancel_future_occurrences(task: Task) -> int:
+    """
+    When the user turns off repeat, remove incomplete spawned follow-ups
+    so the series does not keep reappearing after complete.
+    """
+    deleted = 0
+    children = list(
+        task.child_occurrences.filter(is_completed=False).values_list("id", flat=True)
+    )
+    if children:
+        count, _ = Task.objects.filter(id__in=children).delete()
+        deleted += count
+
+    if task.series_id:
+        qs = Task.objects.filter(
+            user=task.user,
+            series_id=task.series_id,
+            is_completed=False,
+        ).exclude(pk=task.pk)
+        anchor = task.due_at or task.start_at
+        if anchor is not None:
+            later = qs.filter(Q(due_at__gt=anchor) | Q(start_at__gt=anchor))
+            count, _ = later.delete()
+            deleted += count
+    return deleted
+
+
 def _existing_next_occurrence(task: Task) -> Task | None:
     """Idempotent lookup: child spawned from this task, or next open in series."""
     child = (

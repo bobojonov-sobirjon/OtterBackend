@@ -22,6 +22,7 @@ from .models import (
 )
 from .notifications import reset_reminder_delivery
 from .services import (
+    cancel_future_occurrences,
     complete_task_with_repeat,
     normalize_repeat_weekdays,
     resolve_user_timezone,
@@ -206,7 +207,13 @@ class TaskSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(
                 {"repeat_interval": "Интервал повтора должен быть >= 1."}
             )
-        if repeat_unit != Task.RepeatUnit.WEEK:
+        if repeat_unit == Task.RepeatUnit.NONE and "repeat_unit" in attrs:
+            # Turning off repeat must fully clear recurrence fields.
+            attrs["repeat_weekdays"] = []
+            attrs["repeat_until"] = None
+            if "repeat_interval" not in attrs:
+                attrs["repeat_interval"] = 1
+        elif repeat_unit != Task.RepeatUnit.WEEK:
             if "repeat_unit" in attrs or "repeat_weekdays" in attrs:
                 attrs["repeat_weekdays"] = []
         elif "repeat_weekdays" in attrs:
@@ -277,6 +284,7 @@ class TaskSerializer(serializers.ModelSerializer):
 
     def update(self, instance, validated_data):
         was_completed = instance.is_completed
+        was_repeating = instance.repeat_unit != Task.RepeatUnit.NONE
         is_completed = validated_data.pop("is_completed", None)
         # Changing reminder_at resets delivery flag
         if "reminder_at" in validated_data and validated_data["reminder_at"] != instance.reminder_at:
@@ -293,9 +301,15 @@ class TaskSerializer(serializers.ModelSerializer):
             "reminder_at" in validated_data
             and validated_data["reminder_at"] != instance.reminder_at
         )
+        turning_off_repeat = (
+            was_repeating
+            and validated_data.get("repeat_unit", instance.repeat_unit) == Task.RepeatUnit.NONE
+        )
         instance = super().update(instance, validated_data)
         if reminder_rescheduled:
             reset_reminder_delivery(instance)
+        if turning_off_repeat:
+            cancel_future_occurrences(instance)
         if is_completed is True and not was_completed:
             instance, next_task = complete_task_with_repeat(instance)
             # Surfaced by TaskViewSet.update / partial_update into response JSON.

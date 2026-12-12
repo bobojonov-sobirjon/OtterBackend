@@ -713,8 +713,11 @@ class RemindersDueAPIView(APIView):
         tags=["Уведомления"],
         summary="Напоминания, которые пора показать",
         description=(
-            "Задачи с `reminder_at <= now` (или `?until=`), ещё не ack. "
-            "Клиент показывает notification, затем вызывает ack."
+            "JSON-массив задач с `reminder_at <= now` (или `?until=`), "
+            "у которых ещё нет `reminder_delivered_at`. "
+            "Каждый элемент содержит `id` / `task_id` / `task` и `title` "
+            "для web/mobile polling. Клиент показывает карточку, затем "
+            "ack / snooze / complete."
         ),
         parameters=[
             OpenApiParameter(
@@ -724,13 +727,15 @@ class RemindersDueAPIView(APIView):
                 description="ISO datetime. По умолчанию — сейчас.",
             ),
         ],
+        responses={200: TaskSerializer(many=True)},
     )
     def get(self, request):
+        """
+        Returns a JSON array (not a wrapped object) so web/mobile clients can
+        iterate due reminders directly. Snapshot pending tasks *before* FCM
+        dispatch — otherwise reminder_delivered_at is set and the list is empty.
+        """
         activate_user_timezone(request.user)
-        # Flush due reminders into inbox/FCM even if cron is late.
-        from .notifications import dispatch_due_task_reminders
-
-        dispatch_due_task_reminders(limit=100, user=request.user)
 
         until = timezone.now()
         until_raw = request.query_params.get("until")
@@ -741,17 +746,30 @@ class RemindersDueAPIView(APIView):
                     until = timezone.make_aware(until)
             except ValueError:
                 return Response({"until": ["Некорректный ISO datetime."]}, status=400)
-        qs = pending_reminders_queryset(request.user, until=until).prefetch_related("attachments")
-        return Response(
-            {
-                "until": until.isoformat(),
-                "count": qs.count(),
-                "tasks": TaskSerializer(
-                    qs, many=True, context={"request": request, "now": timezone.localtime()}
-                ).data,
-            },
-            status=200,
+
+        qs = pending_reminders_queryset(request.user, until=until).prefetch_related(
+            "attachments"
         )
+        tasks = list(qs[:100])
+        payload = []
+        for task in tasks:
+            row = TaskSerializer(
+                task,
+                context={"request": request, "now": timezone.localtime()},
+            ).data
+            # Aliases expected by otter-ui / otter-mobile due polling.
+            row["task_id"] = task.id
+            row["task"] = task.id
+            if not row.get("body"):
+                row["body"] = task.title
+            payload.append(row)
+
+        # Side effect: push inbox/FCM if cron is late (marks delivered_at).
+        from .notifications import dispatch_due_task_reminders
+
+        dispatch_due_task_reminders(limit=100, user=request.user)
+
+        return Response(payload, status=200)
 
 
 class ReminderAckAPIView(APIView):
