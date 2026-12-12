@@ -552,6 +552,118 @@ class PlannerBacklogTests(TestCase):
             "https://play.google.com/store/apps/details?id=com.otter.app",
         )
 
+    @patch("apps.planner.notifications.send_task_reminder")
+    def test_reminders_due_returns_list_before_delivery(self, send_mock):
+        """GET /reminders/due/ — массив с task_id; snapshot до FCM dispatch."""
+        send_mock.return_value = {"sent": 0, "failed": 0, "skipped": 0, "inbox": 1}
+        task = Task.objects.create(
+            user=self.user,
+            title="Пора показать",
+            reminder_at=timezone.now() - timedelta(seconds=5),
+        )
+
+        response = self.client.get("/api/v1/reminders/due/")
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertIsInstance(response.data, list)
+        self.assertEqual(len(response.data), 1)
+        row = response.data[0]
+        self.assertEqual(row["id"], task.id)
+        self.assertEqual(row["task_id"], task.id)
+        self.assertEqual(row["task"], task.id)
+        self.assertEqual(row["title"], "Пора показать")
+        send_mock.assert_called()
+
+    def test_reminders_ack_drops_from_due(self):
+        """После ack задача больше не попадает в due-список."""
+        task = Task.objects.create(
+            user=self.user,
+            title="Ack me",
+            reminder_at=timezone.now() - timedelta(seconds=5),
+        )
+        with patch(
+            "apps.planner.notifications.dispatch_due_task_reminders",
+            return_value={},
+        ):
+            due = self.client.get("/api/v1/reminders/due/")
+        self.assertEqual(due.status_code, 200)
+        self.assertEqual(len(due.data), 1)
+
+        ack = self.client.post(f"/api/v1/reminders/{task.id}/ack/")
+        self.assertEqual(ack.status_code, 200, ack.data)
+        task.refresh_from_db()
+        self.assertIsNotNone(task.reminder_delivered_at)
+
+        with patch(
+            "apps.planner.notifications.dispatch_due_task_reminders",
+            return_value={},
+        ):
+            due2 = self.client.get("/api/v1/reminders/due/")
+        self.assertEqual(due2.status_code, 200)
+        self.assertEqual(due2.data, [])
+
+    def test_clear_repeat_stops_spawning(self):
+        """PATCH repeat_unit=none clears fields; complete no longer spawns next."""
+        due = timezone.now() + timedelta(hours=2)
+        task = Task.objects.create(
+            user=self.user,
+            title="Стоп повтор",
+            due_at=due,
+            repeat_unit=Task.RepeatUnit.DAY,
+            repeat_interval=1,
+            repeat_until=(timezone.localdate() + timedelta(days=30)),
+            repeat_weekdays=[1, 2, 3],
+        )
+        _, next_task = complete_task_with_repeat(task)
+        self.assertIsNotNone(next_task)
+        next_id = next_task.id
+
+        cleared = self.client.patch(
+            f"/api/v1/tasks/{next_id}/",
+            {"repeat_unit": "none"},
+            format="json",
+        )
+        self.assertEqual(cleared.status_code, 200, cleared.data)
+        self.assertEqual(cleared.data["repeat_unit"], "none")
+        self.assertEqual(cleared.data.get("repeat_weekdays") or [], [])
+        self.assertIsNone(cleared.data.get("repeat_until"))
+
+        done = self.client.post(f"/api/v1/tasks/{next_id}/complete/")
+        self.assertEqual(done.status_code, 200, done.data)
+        self.assertIsNone(done.data.get("next_task"))
+
+    def test_clear_repeat_on_parent_deletes_child(self):
+        """Turning off repeat on parent removes already-spawned incomplete child."""
+        from .services import ensure_series_id
+
+        open_task = Task.objects.create(
+            user=self.user,
+            title="Открытая серия",
+            due_at=timezone.now() + timedelta(hours=3),
+            repeat_unit=Task.RepeatUnit.WEEK,
+            repeat_interval=1,
+            repeat_weekdays=[1, 3, 5],
+        )
+        series_id = ensure_series_id(open_task)
+        child = Task.objects.create(
+            user=self.user,
+            title="Открытая серия",
+            due_at=timezone.now() + timedelta(days=2),
+            repeat_unit=Task.RepeatUnit.WEEK,
+            repeat_interval=1,
+            repeat_weekdays=[1, 3, 5],
+            series_id=series_id,
+            parent_task=open_task,
+        )
+
+        response = self.client.patch(
+            f"/api/v1/tasks/{open_task.id}/",
+            {"repeat_unit": "none"},
+            format="json",
+        )
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertFalse(Task.objects.filter(id=child.id).exists())
+        self.assertTrue(Task.objects.filter(id=open_task.id).exists())
+
 
 class RepeatWeekdaysTests(TestCase):
     """Custom weekly recurrence: persist, serialize, spawn next matching weekday."""
