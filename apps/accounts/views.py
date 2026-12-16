@@ -1,3 +1,4 @@
+import logging
 import random
 from datetime import timedelta
 
@@ -32,6 +33,7 @@ from .utils import verify_firebase_id_token
 
 
 User = get_user_model()
+logger = logging.getLogger(__name__)
 
 
 def _generate_code() -> str:
@@ -337,14 +339,18 @@ class ЗабылиПарольЗапросAPIView(APIView):
             )
 
             html = render_to_string("emails/password_reset.html", {"code": code, "email": email})
-            send_mail(
-                subject="Код для сброса пароля",
-                message=f"Ваш код: {code}",
-                from_email=settings.DEFAULT_FROM_EMAIL,
-                recipient_list=[email],
-                html_message=html,
-                fail_silently=not getattr(settings, "DEBUG", False),
-            )
+            try:
+                send_mail(
+                    subject="Код для сброса пароля",
+                    message=f"Ваш код: {code}",
+                    from_email=settings.DEFAULT_FROM_EMAIL,
+                    recipient_list=[email],
+                    html_message=html,
+                    fail_silently=False,
+                )
+            except Exception:
+                logger.exception("password_reset email failed email=%s", email)
+                raise
             return pr
 
         try:
